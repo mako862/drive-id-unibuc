@@ -245,6 +245,114 @@ function shuffleArray(list) {
             }
         }
 
+        // ---------- alegerea materiilor pentru sesiune (fiecare materie se bifează separat) ----------
+        const CFG_PREFS_KEY = 'quiz_cfg_v1';
+        const CFG_ON = 'bg-amber-500/10 border-amber-500';
+        const CFG_OFF = 'bg-slate-950 border-slate-700 hover:border-amber-500/50';
+        window.cfgSelectedSubjects = new Set();
+        try {
+            const prefs = JSON.parse(localStorage.getItem(CFG_PREFS_KEY) || 'null');
+            if (prefs && Array.isArray(prefs.subjects)) window.cfgSelectedSubjects = new Set(prefs.subjects.filter(c => typeof c === 'string'));
+        } catch (e) { /* preferințe necitibile: pornim fără materii bifate */ }
+
+        window.saveCfgPrefs = function() {
+            try {
+                localStorage.setItem(CFG_PREFS_KEY, JSON.stringify({
+                    subjects: [...window.cfgSelectedSubjects],
+                    count: document.getElementById('cfg-count')?.value || 'ALL'
+                }));
+            } catch (e) { /* memorie plină: nu e grav */ }
+        };
+
+        function restoreCfgCount() {
+            try {
+                const prefs = JSON.parse(localStorage.getItem(CFG_PREFS_KEY) || 'null');
+                const select = document.getElementById('cfg-count');
+                if (prefs?.count && select && [...select.options].some(o => o.value === String(prefs.count))) select.value = String(prefs.count);
+            } catch (e) { /* ignorat */ }
+        }
+
+        function cfgFilters() {
+            return { year: document.getElementById('cfg-year')?.value || '1', semester: document.getElementById('cfg-semester')?.value || 'ALL' };
+        }
+        function visibleCfgCategories() {
+            const { year, semester } = cfgFilters();
+            return window.subjectCategories.filter(category => categoryMatchesFilters(category, year, semester));
+        }
+        // câte întrebări distincte are materia pentru anul/semestrul ales
+        function questionsAvailable(code) {
+            return poolFor({ ...cfgFilters(), subjects: [code] }).length;
+        }
+        function selectedCfgSubjects() {
+            return visibleCfgCategories().map(c => c.code).filter(code => window.cfgSelectedSubjects.has(code) && questionsAvailable(code) > 0);
+        }
+
+        function renderCfgSubjects() {
+            const box = document.getElementById('cfg-subject-list');
+            if (!box) return;
+            const categories = visibleCfgCategories();
+            if (!categories.length) {
+                box.innerHTML = '<div class="col-span-full text-sm text-slate-400 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">Nu există materii pentru anul și semestrul alese.</div>';
+                updateCfgSummary();
+                return;
+            }
+            box.innerHTML = categories.map(category => {
+                const n = questionsAvailable(category.code);
+                const on = n > 0 && window.cfgSelectedSubjects.has(category.code);
+                return `<label class="flex items-start gap-3 rounded-xl border px-3 py-2.5 transition-all ${n ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'} ${on ? CFG_ON : CFG_OFF}">
+                    <input type="checkbox" class="cfg-subject-box mt-0.5 w-5 h-5 shrink-0 rounded accent-amber-500" data-code="${escapeHtml(category.code)}" ${on ? 'checked' : ''} ${n ? '' : 'disabled'} onchange="onCfgSubjectToggle(this)">
+                    <span class="min-w-0">
+                        <span class="block text-sm font-medium text-white break-words">${escapeHtml(category.code)} - ${escapeHtml(category.label)}</span>
+                        <span class="block text-xs text-slate-400">${n} ${n === 1 ? 'întrebare' : 'întrebări'}</span>
+                    </span>
+                </label>`;
+            }).join('');
+            updateCfgSummary();
+        }
+
+        window.onCfgSubjectToggle = function(input) {
+            const code = input.dataset.code;
+            if (input.checked) window.cfgSelectedSubjects.add(code); else window.cfgSelectedSubjects.delete(code);
+            const label = input.closest('label');
+            if (label) {
+                CFG_ON.split(' ').forEach(c => label.classList.toggle(c, input.checked));
+                CFG_OFF.split(' ').forEach(c => label.classList.toggle(c, !input.checked));
+            }
+            saveCfgPrefs();
+            updateCfgSummary();
+        };
+
+        window.setAllCfgSubjects = function(on) {
+            for (const category of visibleCfgCategories()) {
+                if (on && questionsAvailable(category.code) > 0) window.cfgSelectedSubjects.add(category.code);
+                if (!on) window.cfgSelectedSubjects.delete(category.code);
+            }
+            saveCfgPrefs();
+            renderCfgSubjects();
+        };
+
+        window.updateCfgSummary = function() {
+            const el = document.getElementById('cfg-subject-summary');
+            if (!el) return;
+            const codes = selectedCfgSubjects();
+            if (!codes.length) {
+                el.className = 'text-xs text-slate-400';
+                el.textContent = 'Bifează cel puțin o materie ca să începi sesiunea.';
+                return;
+            }
+            const available = poolFor({ ...cfgFilters(), subjects: codes }).length;
+            const countValue = document.getElementById('cfg-count')?.value || 'ALL';
+            const wanted = countValue === 'ALL' ? 0 : parseInt(countValue, 10);
+            let text = `${codes.length} ${codes.length === 1 ? 'materie aleasă' : 'materii alese'} · ${available} întrebări disponibile`;
+            if (wanted && wanted > available) {
+                text += ` · sesiunea va avea ${available} întrebări (nu ${wanted}), fără repetări`;
+                el.className = 'text-xs text-amber-300';
+            } else {
+                el.className = 'text-xs text-slate-400';
+            }
+            el.textContent = text;
+        };
+
         function renderSubjectSelects() {
             buildYearOptions(document.getElementById('cfg-year'), document.getElementById('cfg-year')?.value || 1, false);
             buildYearOptions(document.getElementById('bank-year-filter'), document.getElementById('bank-year-filter')?.value || 'ALL', true);
@@ -257,7 +365,7 @@ function shuffleArray(list) {
             const formYear = document.getElementById('form-q-year')?.value || '1';
             const formSem = document.getElementById('form-q-sem')?.value || '1';
 
-            renderCategoryOptions(document.getElementById('cfg-subject'), true, cfgYear, cfgSem);
+            renderCfgSubjects();
             renderCategoryOptions(document.getElementById('bank-subject-filter'), true, bankYear, bankSem);
             renderCategoryOptions(document.getElementById('form-q-subject'), false, formYear, formSem);
         }
@@ -697,8 +805,18 @@ function shuffleArray(list) {
         // ---------- Sesiunea de quiz ----------
         // Pregătește o sesiune: amestecă întrebările și ordinea variantelor (altfel de fiecare dată).
         function beginQuiz(pool, cfg) {
-            let list = cfg.shuffleQ ? shuffleArray(pool) : [...pool];
-            if (cfg.count && cfg.count !== 'ALL') list = list.slice(0, parseInt(cfg.count, 10));
+            // Fără repetări: se aleg aleatoriu cel mult `limit` întrebări din cele disponibile (dacă sunt mai puține, sesiunea le are pe toate).
+            const limit = cfg.count && cfg.count !== 'ALL' ? parseInt(cfg.count, 10) : 0;
+            let list = [...pool];
+            if (limit && limit < list.length) {
+                list = shuffleArray(list).slice(0, limit);
+                if (!cfg.shuffleQ) {                       // fără amestecare: întrebările alese rămân în ordinea din bază
+                    const order = new Map(pool.map((q, i) => [q.id, i]));
+                    list.sort((x, y) => order.get(x.id) - order.get(y.id));
+                }
+            } else if (cfg.shuffleQ) {
+                list = shuffleArray(list);
+            }
 
             const prepared = list.map(q => {
                 let opts = q.options.map((opt, idx) => ({ ...opt, originalIdx: idx }));
@@ -716,7 +834,7 @@ function shuffleArray(list) {
 
         function readQuizConfig() {
             return {
-                subject: document.getElementById('cfg-subject').value,
+                subjects: selectedCfgSubjects(),
                 year: document.getElementById('cfg-year').value,
                 semester: document.getElementById('cfg-semester').value,
                 count: document.getElementById('cfg-count').value,
@@ -726,15 +844,26 @@ function shuffleArray(list) {
         }
 
         function poolFor(cfg) {
-            let pool = [...window.questionsBank];
-            if (cfg.subject !== 'ALL') pool = pool.filter(q => q.subject === cfg.subject);
+            const subjects = new Set(cfg.subjects || []);
+            let pool = window.questionsBank.filter(q => subjects.has(q.subject));
             pool = pool.filter(q => String(q.year || 1) === String(cfg.year));
             if (cfg.semester !== 'ALL') pool = pool.filter(q => String(q.semester) === String(cfg.semester));
-            return pool;
+            // aceeași grilă introdusă de două ori (același text și aceleași variante) intră o singură dată
+            const seen = new Set();
+            return pool.filter(q => {
+                const key = q.text.trim().toLowerCase().replace(/\s+/g, ' ') + '|' + q.options.map(o => o.text.trim().toLowerCase()).sort().join('~');
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
         }
 
         window.startQuiz = function() {
             const cfg = readQuizConfig();
+            if (!cfg.subjects.length) {
+                showToast("Bifează cel puțin o materie pentru sesiune.", "warning");
+                return;
+            }
             const pool = poolFor(cfg);
             if (pool.length === 0) {
                 showToast("Nu există întrebări disponibile pentru filtrele selectate!", "warning");
@@ -742,6 +871,10 @@ function shuffleArray(list) {
             }
             lastQuizConfig = cfg;
             beginQuiz(pool, cfg);
+            const wanted = cfg.count === 'ALL' ? 0 : parseInt(cfg.count, 10);
+            if (wanted && wanted > pool.length) {
+                showToast(`Sesiunea are ${pool.length} întrebări (câte sunt în materiile alese), fără repetări.`, "info");
+            }
         };
 
         // Aceeași configurare, amestecată din nou (întrebări și variante în altă ordine).
@@ -758,7 +891,7 @@ function shuffleArray(list) {
             const missedIds = new Set(quiz.log.filter(x => !x.correct).map(x => x.id));
             const pool = quiz.questions.filter(q => missedIds.has(q.id));
             if (!pool.length) return;
-            beginQuiz(pool, { ...(quiz.cfg || {}), subject: quiz.cfg?.subject || 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true });
+            beginQuiz(pool, { ...(quiz.cfg || {}), label: 'Întrebări greșite', count: 'ALL', shuffleQ: true, shuffleO: true });
         };
 
         // ---------- Statistici (pe acest dispozitiv) ----------
@@ -772,11 +905,17 @@ function shuffleArray(list) {
         function saveStats(s) {
             try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) { /* memorie plină */ }
         }
+        function sessionLabel(cfg) {
+            if (cfg?.label) return cfg.label;
+            const names = (cfg?.subjects || []).map(code => getSubjectLabel(code));
+            if (!names.length) return 'Mixt';
+            return names.length <= 3 ? names.join(' + ') : `${names.length} materii`;
+        }
         function recordSession(quiz) {
             if (!quiz.log.length) return;
             const s = loadStats();
             const now = Date.now();
-            s.sessions.push({ t: now, total: quiz.log.length, correct: quiz.log.filter(x => x.correct).length, subject: quiz.cfg?.subject || 'ALL' });
+            s.sessions.push({ t: now, total: quiz.log.length, correct: quiz.log.filter(x => x.correct).length, label: sessionLabel(quiz.cfg) });
             if (s.sessions.length > 200) s.sessions = s.sessions.slice(-200);
             for (const x of quiz.log) {
                 const e = s.questions[x.id] || { s: 0, w: 0 };
@@ -833,7 +972,7 @@ function shuffleArray(list) {
 
             const recent = [...s.sessions].reverse().slice(0, 8).map(x => `
                 <li class="flex justify-between gap-3 text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
-                    <span class="truncate">${new Date(x.t).toLocaleString('ro-RO', { dateStyle: 'medium', timeStyle: 'short' })} · ${x.subject === 'ALL' ? 'Toate materiile' : escapeHtml(getSubjectLabel(x.subject))}</span>
+                    <span class="truncate">${new Date(x.t).toLocaleString('ro-RO', { dateStyle: 'medium', timeStyle: 'short' })} · ${escapeHtml(x.label ?? (x.subject === 'ALL' ? 'Toate materiile' : getSubjectLabel(x.subject)))}</span>
                     <span class="shrink-0 font-semibold text-amber-300">${x.correct}/${x.total} · ${pctOf(x.correct, x.total)}%</span>
                 </li>`).join('');
 
@@ -855,7 +994,7 @@ function shuffleArray(list) {
             const s = loadStats();
             const pool = window.questionsBank.filter(q => s.questions[q.id]?.w > 0);
             if (!pool.length) { showToast('Nu ai întrebări greșite de repetat.', 'info'); return; }
-            const cfg = { subject: 'ALL', year: 'ALL', semester: 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true };
+            const cfg = { subjects: null, label: 'Întrebări greșite', year: 'ALL', semester: 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true };
             lastQuizConfig = null;
             beginQuiz(pool, cfg);
         };
@@ -1595,4 +1734,6 @@ function shuffleArray(list) {
         // ---------- Pornire ----------
         renderSubjectSelects();
         updateAdminUI();
+        restoreCfgCount();
+        updateCfgSummary();
         loadAll();

@@ -168,7 +168,7 @@
                     <div class="space-y-2 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                         <div class="font-bold text-amber-300 flex items-center gap-1.5"><i class="fa-solid fa-play"></i> Cum funcționează?</div>
                         <ul class="space-y-1.5 list-disc list-inside text-slate-400 leading-relaxed">
-                            <li>Alege anul de studiu, semestrul și materia dorită din opțiunile de mai jos.</li>
+                            <li>Alege anul de studiu, semestrul și bifează materiile dorite din opțiunile de mai jos.</li>
                             <li>Bifează răspunsurile corecte în timpul testului (unele grile au mai multe variante corecte).</li>
                             <li>Apasă pe <strong class="text-slate-200">Validează Răspunsul</strong> pentru a vedea explicația juridică și articolele relevante.</li>
                             <li>Folosește butonul <strong class="text-amber-400">Propune Grilă</strong> din meniul superior pentru a contribui cu întrebări noi sau modificări.</li>
@@ -191,7 +191,7 @@
                 <div class="max-w-3xl mx-auto space-y-6">
                     <div class="text-center space-y-2">
                         <h2 class="text-xl sm:text-3xl font-bold text-white tracking-tight">Configurare Sesiune de Exersare</h2>
-                        <p class="text-slate-400 text-sm">Alege materia, semestrul și opțiunile de amestecare pentru a începe testul.</p>
+                        <p class="text-slate-400 text-sm">Alege materiile, semestrul și opțiunile de amestecare pentru a începe testul.</p>
                     </div>
 
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
@@ -216,14 +216,19 @@
                             </select>
                         </div>
 
-                        <!-- Select Materie -->
-                        <div class="space-y-2 md:col-span-2">
-                            <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                                <i class="fa-solid fa-book text-amber-400 mr-1.5"></i> Categorie / Materie Juridică
-                            </label>
-                            <select id="cfg-subject" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-amber-500 outline-none transition-all text-sm">
-                                <option value="ALL">Toate Materiile (Mixat)</option>
-                            </select>
+                        <!-- Materii (fiecare se bifează separat) -->
+                        <div class="space-y-3 md:col-span-2">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                                    <i class="fa-solid fa-book text-amber-400 mr-1.5"></i> Materii juridice (bifează-le pe cele dorite)
+                                </label>
+                                <div class="flex gap-4 text-xs">
+                                    <button type="button" onclick="setAllCfgSubjects(true)" class="text-amber-400 hover:text-amber-300 font-semibold">Bifează toate</button>
+                                    <button type="button" onclick="setAllCfgSubjects(false)" class="text-slate-400 hover:text-slate-200 font-semibold">Debifează toate</button>
+                                </div>
+                            </div>
+                            <div id="cfg-subject-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                            <p id="cfg-subject-summary" class="text-xs text-slate-400"></p>
                         </div>
 
                         <!-- Numar Intrebari -->
@@ -231,12 +236,17 @@
                             <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
                                 <i class="fa-solid fa-list-check text-amber-400 mr-1.5"></i> Număr Întrebări Sesiune
                             </label>
-                            <select id="cfg-count" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-amber-500 outline-none transition-all text-sm">
+                            <select id="cfg-count" onchange="updateCfgSummary(); saveCfgPrefs()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-amber-500 outline-none transition-all text-sm">
                                 <option value="20">20 Grilaje</option>
                                 <option value="40">40 Grilaje</option>
                                 <option value="60">60 Grilaje</option>
                                 <option value="80">80 Grilaje</option>
                                 <option value="100">100 Grilaje</option>
+                                <option value="150">150 Grilaje</option>
+                                <option value="200">200 Grilaje</option>
+                                <option value="300">300 Grilaje</option>
+                                <option value="400">400 Grilaje</option>
+                                <option value="500">500 Grilaje</option>
                                 <option value="ALL" selected>Toate Întrebările Disponibile</option>
                             </select>
                         </div>
