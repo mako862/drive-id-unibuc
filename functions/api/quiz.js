@@ -94,7 +94,7 @@ async function actionChangePassword(ctx) {
 async function actionBootstrap(ctx) {
   const { db } = ctx;
   const [qRows, pRows, sRows, derived, fingerprint] = await Promise.all([
-    db(`SELECT id, subject, year, semester, text, explanation, options FROM qz_questions ORDER BY created_at ASC, id ASC`),
+    db(`SELECT id, subject, year, semester, text, explanation, options, likes, dislikes FROM qz_questions ORDER BY created_at ASC, id ASC`),
     db(`SELECT id, type, target_id, subject, year, semester, text, explanation, options, notes, likes, dislikes, created_at
         FROM qz_proposals ORDER BY created_at DESC, id ASC`),
     db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
@@ -163,7 +163,10 @@ async function actionImportData(ctx) {
     let q;
     try { q = normalizeQuestion(raw); } catch { skipped++; return; }
     const id = validId(raw?.id) ? raw.id : `${newId('q')}${i}`;
-    rows.set(id, { id, ...q, options: JSON.stringify(q.options), created_at: base + i });
+    rows.set(id, {
+      id, ...q, options: JSON.stringify(q.options), created_at: base + i,
+      likes: Math.max(0, Math.floor(Number(raw?.likes)) || 0), dislikes: Math.max(0, Math.floor(Number(raw?.dislikes)) || 0),
+    });
   });
 
   let added = 0;
@@ -171,9 +174,9 @@ async function actionImportData(ctx) {
   const list = [...rows.values()];
   for (let i = 0; i < list.length; i += 1000) {
     const result = await ctx.db(
-      `INSERT INTO qz_questions (id, subject, year, semester, text, explanation, options, created_at, updated_at)
-       SELECT x.id, x.subject, x.year, x.semester, x.text, x.explanation, x.options, x.created_at, x.created_at
-       FROM jsonb_to_recordset($1::jsonb) AS x(id text, subject text, year int, semester int, text text, explanation text, options text, created_at bigint)
+      `INSERT INTO qz_questions (id, subject, year, semester, text, explanation, options, created_at, updated_at, likes, dislikes)
+       SELECT x.id, x.subject, x.year, x.semester, x.text, x.explanation, x.options, x.created_at, x.created_at, COALESCE(x.likes, 0), COALESCE(x.dislikes, 0)
+       FROM jsonb_to_recordset($1::jsonb) AS x(id text, subject text, year int, semester int, text text, explanation text, options text, created_at bigint, likes int, dislikes int)
        ON CONFLICT (id) DO UPDATE SET subject = EXCLUDED.subject, year = EXCLUDED.year, semester = EXCLUDED.semester,
          text = EXCLUDED.text, explanation = EXCLUDED.explanation, options = EXCLUDED.options, updated_at = EXCLUDED.updated_at
        RETURNING (xmax = 0) AS inserted`,
@@ -219,6 +222,25 @@ async function actionImportData(ctx) {
     await setSetting(ctx.db, 'subjects', JSON.stringify([...merged.values()]));
   }
   return { success: true, added, updated, skipped, proposals: proposalsImported };
+}
+
+// ---------- voturi pe întrebări (oricine) ----------
+
+// vote / prev: LIKE | DISLIKE | NONE. Clientul trimite și votul anterior al dispozitivului, ca să se poată schimba sau retrage.
+async function actionVoteQuestion(ctx) {
+  const id = requireId(ctx.body.id, 'întrebare');
+  const allowed = ['LIKE', 'DISLIKE', 'NONE'];
+  const vote = ctx.body.vote;
+  const prev = ctx.body.prev ?? 'NONE';
+  if (!allowed.includes(vote) || !allowed.includes(prev)) throw new HttpError(400, 'Vot invalid.');
+  const dLikes = (vote === 'LIKE') - (prev === 'LIKE');
+  const dDislikes = (vote === 'DISLIKE') - (prev === 'DISLIKE');
+  const rows = await ctx.db(
+    `UPDATE qz_questions SET likes = GREATEST(0, likes + $2), dislikes = GREATEST(0, dislikes + $3) WHERE id = $1 RETURNING likes, dislikes`,
+    [id, dLikes, dDislikes]
+  );
+  if (!rows.length) throw new HttpError(404, 'Întrebarea nu mai există.');
+  return { success: true, likes: Number(rows[0].likes), dislikes: Number(rows[0].dislikes) };
 }
 
 // ---------- categorii (administrator) ----------
@@ -310,6 +332,7 @@ const ACTIONS = {
   deleteQuestions: actionDeleteQuestions,
   importData: actionImportData,
   saveSubjects: actionSaveSubjects,
+  voteQuestion: actionVoteQuestion,
   saveProposal: actionSaveProposal,
   voteProposal: actionVoteProposal,
   approveProposal: actionApproveProposal,

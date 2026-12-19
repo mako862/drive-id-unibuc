@@ -35,6 +35,9 @@ export const QUIZ_SCHEMA = [
   key    TEXT PRIMARY KEY,
   value  TEXT NOT NULL
 )`,
+  // voturi pe întrebări (instalările existente primesc coloanele la prima cerere)
+  `ALTER TABLE qz_questions ADD COLUMN IF NOT EXISTS likes INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE qz_questions ADD COLUMN IF NOT EXISTS dislikes INTEGER NOT NULL DEFAULT 0`,
 ];
 
 let schemaReady = false;
@@ -43,7 +46,8 @@ export async function ensureQuizSchema(db) {
   const [row] = await db(
     `SELECT (to_regclass('qz_questions') IS NOT NULL
          AND to_regclass('qz_proposals') IS NOT NULL
-         AND to_regclass('qz_settings') IS NOT NULL) AS ok`
+         AND to_regclass('qz_settings') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'qz_questions' AND column_name = 'dislikes')) AS ok`
   );
   if (!row?.ok) for (const statement of QUIZ_SCHEMA) await db(statement);
   schemaReady = true;
@@ -161,6 +165,7 @@ const parseOptions = text => { try { const v = JSON.parse(text); return Array.is
 export const toQuestion = r => ({
   id: r.id, subject: r.subject, year: Number(r.year), semester: Number(r.semester),
   text: r.text, explanation: r.explanation, options: parseOptions(r.options),
+  likes: Number(r.likes) || 0, dislikes: Number(r.dislikes) || 0,
 });
 
 export const toProposal = r => ({

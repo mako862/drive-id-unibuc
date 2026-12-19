@@ -55,6 +55,31 @@
         }
     </style>
     <style>.nav-scroll{scrollbar-width:none}.nav-scroll::-webkit-scrollbar{display:none}</style>
+    <style>
+        /* ecran complet: doar quiz-ul (fix pe tot ecranul; pe iPhone, unde nu există API nativ, funcționează la fel) */
+        #quiz-fs-controls { display: none; }
+        #tab-quiz-active.quiz-fs { position: fixed; inset: 0; z-index: 9999; background: #020617; overflow: hidden; }
+        #tab-quiz-active.quiz-fs #quiz-fs-stage { position: absolute; inset: 0; }
+        #tab-quiz-active.quiz-fs #quiz-scroll { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch;
+            padding: max(.5rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
+        #tab-quiz-active.quiz-fs #quiz-scroll > * { max-width: 72rem; margin-left: auto; margin-right: auto; }
+        /* bară de sus compactă în ecran complet (pe un singur rând, chiar și când pagina „crede” că ecranul e îngust) */
+        #tab-quiz-active.quiz-fs .quiz-topbar { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem .9rem; padding: .4rem 7rem .4rem .6rem; border-radius: .9rem; }
+        #tab-quiz-active.quiz-fs .quiz-topbar > div { width: auto; }
+        #tab-quiz-active.quiz-fs .quiz-topbar > div:nth-child(2) { flex: 1 1 9rem; max-width: 20rem; }
+        #tab-quiz-active.quiz-fs .quiz-topbar { font-size: .8rem; }
+        #tab-quiz-active.quiz-fs .quiz-topbar button, #tab-quiz-active.quiz-fs .quiz-topbar [class*="rounded-full"], #tab-quiz-active.quiz-fs .quiz-topbar [class*="rounded-xl"] { padding-top: .2rem; padding-bottom: .2rem; font-size: .75rem; }
+        #tab-quiz-active.quiz-fs #quiz-scroll > * + * { margin-top: .75rem; }
+        #tab-quiz-active.quiz-fs #quiz-fs-controls { display: flex; position: absolute; top: max(.5rem, env(safe-area-inset-top)); right: max(.75rem, env(safe-area-inset-right)); z-index: 10; }
+        #quiz-fs-controls button { width: 1.75rem; height: 1.75rem; border-radius: .5rem; display: flex; align-items: center; justify-content: center; font-size: .8rem;
+            background: rgba(30,41,59,.85); color: #94a3b8; border: 1px solid rgba(71,85,105,.7); }
+        #quiz-fs-controls button:hover { color: #fff; }
+        #quiz-fs-controls button.fs-active { color: #fbbf24; border-color: rgba(245,158,11,.6); }
+        #tab-quiz-active.quiz-fs #toast-container { position: absolute; top: 3rem; right: .75rem; }
+        body.quiz-fs-open { overflow: hidden; }
+        /* ecran vertical, dar ai ales „orizontal” și telefonul nu poate bloca orientarea: conținutul se rotește (stratul interior, nu elementul în ecran complet nativ) */
+        #tab-quiz-active.quiz-fs.quiz-fs-rotate #quiz-fs-stage { inset: auto; top: 0; left: 100vw; left: 100dvw; width: 100vh; width: 100dvh; height: 100vw; height: 100dvw; transform: rotate(90deg); transform-origin: 0 0; }
+    </style>
 </head>
 <body class="h-full flex flex-col font-sans bg-slate-950 text-slate-100 antialiased selection:bg-amber-500 selection:text-slate-950 overflow-x-hidden">
 
@@ -278,8 +303,18 @@
         </section>
 
         <!-- ================= TAB 2: ACTIVE QUIZ VIEW ================= -->
-        <section id="tab-quiz-active" class="hidden space-y-6">
-            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
+        <section id="tab-quiz-active" class="hidden">
+            <div id="quiz-fs-stage">
+            <!-- comenzi ecran complet (vizibile doar în ecran complet) -->
+            <div id="quiz-fs-controls" class="items-center gap-1.5">
+                <span id="fs-orient" class="hidden items-center gap-1.5">
+                    <button type="button" id="fs-landscape" onclick="setQuizOrientation('landscape')" title="Orizontal" aria-label="Orizontal"><i class="fa-solid fa-mobile-screen-button" style="transform:rotate(90deg)"></i></button>
+                    <button type="button" id="fs-portrait" onclick="setQuizOrientation('portrait')" title="Vertical" aria-label="Vertical"><i class="fa-solid fa-mobile-screen-button"></i></button>
+                </span>
+                <button type="button" onclick="exitQuizFullscreen()" title="Închide ecranul complet" aria-label="Închide ecranul complet"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div id="quiz-scroll" class="space-y-6">
+            <div class="quiz-topbar bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
                 <div class="flex items-center space-x-3 w-full md:w-auto justify-between md:justify-start flex-wrap gap-2">
                     <button onclick="confirmExitQuiz()" class="text-slate-400 hover:text-red-400 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5">
                         <i class="fa-solid fa-xmark text-sm"></i> Părăsește
@@ -309,6 +344,11 @@
                     </div>
                     <div class="bg-red-500/10 border border-red-500/30 text-red-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
                         <i class="fa-solid fa-xmark"></i> <span id="quiz-score-wrong">0</span> Greșite
+                    </div>
+                    <div class="flex items-center gap-0.5 text-xs">
+                        <button type="button" id="btn-like" onclick="voteCurrentQuestion('LIKE')" title="Îmi place întrebarea" aria-label="Îmi place întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-up"></i><span id="like-count" class="text-[11px]">0</span></button>
+                        <button type="button" id="btn-dislike" onclick="voteCurrentQuestion('DISLIKE')" title="Nu mi se pare bună întrebarea" aria-label="Nu mi se pare bună întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-down"></i><span id="dislike-count" class="text-[11px]">0</span></button>
+                        <button type="button" id="btn-fs" onclick="enterQuizFullscreen()" title="Ecran complet" aria-label="Ecran complet" class="px-2 py-1 rounded-lg transition-colors text-slate-500 hover:text-slate-300"><i class="fa-solid fa-expand"></i></button>
                     </div>
                 </div>
             </div>
@@ -346,6 +386,8 @@
                         Următoarea Întrebare <i class="fa-solid fa-chevron-right"></i>
                     </button>
                 </div>
+            </div>
+                    </div>
             </div>
         </section>
 

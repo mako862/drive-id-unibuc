@@ -245,20 +245,28 @@ function shuffleArray(list) {
             }
         }
 
-        // ---------- alegerea materiilor pentru sesiune (fiecare materie se bifează separat) ----------
+        // ---------- alegerea materiilor pentru sesiune (bife + câte întrebări din fiecare) ----------
         const CFG_PREFS_KEY = 'quiz_cfg_v1';
         const CFG_ON = 'bg-amber-500/10 border-amber-500';
         const CFG_OFF = 'bg-slate-950 border-slate-700 hover:border-amber-500/50';
-        window.cfgSelectedSubjects = new Set();
+        const COUNT_STEPS = [5, 10, 15, 20, 25, 50, 100];
+        window.cfgSelectedSubjects = new Set();     // în ordinea în care au fost bifate
+        window.cfgChoices = {};                     // cod -> 'all' | număr; lipsă = automat (împărțit egal)
         try {
             const prefs = JSON.parse(localStorage.getItem(CFG_PREFS_KEY) || 'null');
             if (prefs && Array.isArray(prefs.subjects)) window.cfgSelectedSubjects = new Set(prefs.subjects.filter(c => typeof c === 'string'));
+            if (prefs && prefs.choices && typeof prefs.choices === 'object') {
+                for (const [code, v] of Object.entries(prefs.choices)) {
+                    if (v === 'all' || (Number.isInteger(v) && v > 0)) window.cfgChoices[code] = v;
+                }
+            }
         } catch (e) { /* preferințe necitibile: pornim fără materii bifate */ }
 
         window.saveCfgPrefs = function() {
             try {
                 localStorage.setItem(CFG_PREFS_KEY, JSON.stringify({
                     subjects: [...window.cfgSelectedSubjects],
+                    choices: window.cfgChoices,
                     count: document.getElementById('cfg-count')?.value || 'ALL'
                 }));
             } catch (e) { /* memorie plină: nu e grav */ }
@@ -283,8 +291,34 @@ function shuffleArray(list) {
         function questionsAvailable(code) {
             return poolFor({ ...cfgFilters(), subjects: [code] }).length;
         }
+        // materiile bifate, în ordinea bifării (contează la împărțirea restului)
         function selectedCfgSubjects() {
-            return visibleCfgCategories().map(c => c.code).filter(code => window.cfgSelectedSubjects.has(code) && questionsAvailable(code) > 0);
+            const visible = new Set(visibleCfgCategories().map(c => c.code));
+            return [...window.cfgSelectedSubjects].filter(code => visible.has(code) && questionsAvailable(code) > 0);
+        }
+        function cfgPlan() {
+            const codes = selectedCfgSubjects();
+            const available = Object.fromEntries(codes.map(code => [code, questionsAvailable(code)]));
+            const countValue = document.getElementById('cfg-count')?.value || 'ALL';
+            const total = countValue === 'ALL' ? 0 : parseInt(countValue, 10);
+            return { codes, available, total, plan: planAllocation(codes, available, window.cfgChoices, total) };
+        }
+
+        function countControlHtml(code, n) {
+            const choice = window.cfgChoices[code];
+            const steps = COUNT_STEPS.filter(step => step < n);       // „Toate (n)” acoperă maximul
+            let selected = 'auto';
+            if (choice === 'all') selected = 'all';
+            else if (Number.isInteger(choice)) selected = steps.includes(choice) ? String(choice) : 'custom';
+            const opt = (value, label) => `<option value="${value}" ${selected === String(value) ? 'selected' : ''}>${label}</option>`;
+            const customValue = selected === 'custom' ? choice : '';
+            return `<span class="flex items-center gap-1.5 shrink-0" title="Câte întrebări din această materie">
+                <select class="cfg-count-select bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200 px-1.5 py-1 focus:ring-1 focus:ring-amber-500 outline-none" data-code="${escapeHtml(code)}" onchange="onCfgCountChange(this)">
+                    ${opt('auto', 'Auto')}${steps.map(step => opt(step, step)).join('')}${opt('all', `Toate (${n})`)}${opt('custom', 'Personalizat…')}
+                </select>
+                <input type="number" min="1" max="${n}" value="${customValue}" placeholder="max ${n}" data-code="${escapeHtml(code)}" oninput="onCfgCustomInput(this)"
+                    class="cfg-count-custom ${selected === 'custom' ? '' : 'hidden'} w-20 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200 px-1.5 py-1 outline-none">
+            </span>`;
         }
 
         function renderCfgSubjects() {
@@ -296,16 +330,21 @@ function shuffleArray(list) {
                 updateCfgSummary();
                 return;
             }
+            const order = selectedCfgSubjects();
             box.innerHTML = categories.map(category => {
                 const n = questionsAvailable(category.code);
                 const on = n > 0 && window.cfgSelectedSubjects.has(category.code);
-                return `<label class="flex items-start gap-3 rounded-xl border px-3 py-2.5 transition-all ${n ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'} ${on ? CFG_ON : CFG_OFF}">
-                    <input type="checkbox" class="cfg-subject-box mt-0.5 w-5 h-5 shrink-0 rounded accent-amber-500" data-code="${escapeHtml(category.code)}" ${on ? 'checked' : ''} ${n ? '' : 'disabled'} onchange="onCfgSubjectToggle(this)">
-                    <span class="min-w-0">
-                        <span class="block text-sm font-medium text-white break-words">${escapeHtml(category.code)} - ${escapeHtml(category.label)}</span>
-                        <span class="block text-xs text-slate-400">${n} ${n === 1 ? 'întrebare' : 'întrebări'}</span>
-                    </span>
-                </label>`;
+                const rank = order.indexOf(category.code) + 1;
+                return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition-all ${n ? '' : 'opacity-50'} ${on ? CFG_ON : CFG_OFF}">
+                    <label class="flex items-start gap-3 min-w-0 flex-1 ${n ? 'cursor-pointer' : 'cursor-not-allowed'}">
+                        <input type="checkbox" class="cfg-subject-box mt-0.5 w-5 h-5 shrink-0 rounded accent-amber-500" data-code="${escapeHtml(category.code)}" ${on ? 'checked' : ''} ${n ? '' : 'disabled'} onchange="onCfgSubjectToggle(this)">
+                        <span class="min-w-0">
+                            <span class="block text-sm font-medium text-white break-words">${escapeHtml(category.code)} - ${escapeHtml(category.label)}${on && order.length > 1 ? ` <span class="text-[10px] text-amber-400/80 font-semibold" title="Ordinea bifării (contează la împărțirea restului)">#${rank}</span>` : ''}</span>
+                            <span class="block text-xs text-slate-400">${n} ${n === 1 ? 'întrebare' : 'întrebări'}</span>
+                        </span>
+                    </label>
+                    ${on ? countControlHtml(category.code, n) : ''}
+                </div>`;
             }).join('');
             updateCfgSummary();
         }
@@ -313,11 +352,34 @@ function shuffleArray(list) {
         window.onCfgSubjectToggle = function(input) {
             const code = input.dataset.code;
             if (input.checked) window.cfgSelectedSubjects.add(code); else window.cfgSelectedSubjects.delete(code);
-            const label = input.closest('label');
-            if (label) {
-                CFG_ON.split(' ').forEach(c => label.classList.toggle(c, input.checked));
-                CFG_OFF.split(' ').forEach(c => label.classList.toggle(c, !input.checked));
-            }
+            saveCfgPrefs();
+            renderCfgSubjects();
+        };
+
+        window.onCfgCountChange = function(select) {
+            const code = select.dataset.code;
+            const n = questionsAvailable(code);
+            const custom = select.parentElement.querySelector('.cfg-count-custom');
+            if (select.value === 'auto') delete window.cfgChoices[code];
+            else if (select.value === 'all') window.cfgChoices[code] = 'all';
+            else if (select.value === 'custom') {
+                const current = Number.isInteger(window.cfgChoices[code]) ? Math.min(window.cfgChoices[code], n) : Math.min(10, n);
+                window.cfgChoices[code] = current;
+                custom.value = current;
+            } else window.cfgChoices[code] = parseInt(select.value, 10);
+            custom.classList.toggle('hidden', select.value !== 'custom');
+            saveCfgPrefs();
+            updateCfgSummary();
+        };
+
+        window.onCfgCustomInput = function(input) {
+            const code = input.dataset.code;
+            const n = questionsAvailable(code);
+            const typed = parseInt(input.value, 10);
+            if (!Number.isInteger(typed)) return;                      // câmp gol cât timp scrie
+            const value = Math.min(n, Math.max(1, typed));             // maximum = câte întrebări există în materie
+            if (value !== typed) input.value = value;
+            window.cfgChoices[code] = value;
             saveCfgPrefs();
             updateCfgSummary();
         };
@@ -334,22 +396,22 @@ function shuffleArray(list) {
         window.updateCfgSummary = function() {
             const el = document.getElementById('cfg-subject-summary');
             if (!el) return;
-            const codes = selectedCfgSubjects();
+            const { codes, total, plan } = cfgPlan();
             if (!codes.length) {
                 el.className = 'text-xs text-slate-400';
                 el.textContent = 'Bifează cel puțin o materie ca să începi sesiunea.';
                 return;
             }
-            const available = poolFor({ ...cfgFilters(), subjects: codes }).length;
-            const countValue = document.getElementById('cfg-count')?.value || 'ALL';
-            const wanted = countValue === 'ALL' ? 0 : parseInt(countValue, 10);
-            let text = `${codes.length} ${codes.length === 1 ? 'materie aleasă' : 'materii alese'} · ${available} întrebări disponibile`;
-            if (wanted && wanted > available) {
-                text += ` · sesiunea va avea ${available} întrebări (nu ${wanted}), fără repetări`;
-                el.className = 'text-xs text-amber-300';
-            } else {
-                el.className = 'text-xs text-slate-400';
-            }
+            document.querySelectorAll('.cfg-count-select').forEach(select => {
+                const autoOption = select.querySelector('option[value="auto"]');
+                if (autoOption) autoOption.textContent = `Auto (${plan.alloc[select.dataset.code] ?? 0})`;
+            });
+            const allExplicit = plan.explicit.size === codes.length;
+            const parts = codes.length <= 8 ? codes.map(code => `${code} ${plan.alloc[code] || 0}`).join(' · ') : `${codes.length} materii`;
+            let text = `${parts} = ${plan.total} ${plan.total === 1 ? 'întrebare' : 'întrebări'}`;
+            const short = !allExplicit && total && plan.total < total;
+            if (short) text += ` (nu ${total}), fără repetări`;
+            el.className = short ? 'text-xs text-amber-300' : 'text-xs text-slate-400';
             el.textContent = text;
         };
 
@@ -692,7 +754,7 @@ function shuffleArray(list) {
 
         // Lista de întrebări, în același format ca fișierul tău (se poate importa înapoi).
         window.exportJSON = function() {
-            downloadJSON(window.questionsBank, `quiz_drept_intrebari_${today()}.json`);
+            downloadJSON(window.questionsBank.map(({ likes, dislikes, ...rest }) => rest), `quiz_drept_intrebari_${today()}.json`);   // același format ca fișierul tău
             showToast("Fișierul JSON a fost descărcat cu succes!", "success");
         };
 
@@ -775,6 +837,7 @@ function shuffleArray(list) {
         };
 
         window.switchTab = function(tabName) {
+            if (fsOpen && tabName !== 'quiz-active') exitQuizFullscreen();
             const tabs = ['quiz-setup', 'quiz-active', 'quiz-results', 'questions-bank', 'proposals', 'backup', 'stats'];
             tabs.forEach(t => {
                 const el = document.getElementById(`tab-${t}`);
@@ -803,27 +866,141 @@ function shuffleArray(list) {
 
 
         // ---------- Sesiunea de quiz ----------
-        // Pregătește o sesiune: amestecă întrebările și ordinea variantelor (altfel de fiecare dată).
-        function beginQuiz(pool, cfg) {
-            // Fără repetări: se aleg aleatoriu cel mult `limit` întrebări din cele disponibile (dacă sunt mai puține, sesiunea le are pe toate).
-            const limit = cfg.count && cfg.count !== 'ALL' ? parseInt(cfg.count, 10) : 0;
-            let list = [...pool];
-            if (limit && limit < list.length) {
-                list = shuffleArray(list).slice(0, limit);
-                if (!cfg.shuffleQ) {                       // fără amestecare: întrebările alese rămân în ordinea din bază
-                    const order = new Map(pool.map((q, i) => [q.id, i]));
-                    list.sort((x, y) => order.get(x.id) - order.get(y.id));
-                }
-            } else if (cfg.shuffleQ) {
-                list = shuffleArray(list);
-            }
+        let fsOpen = false;
 
+        // Câte întrebări din fiecare materie. `codes` în ordinea bifării; choices[cod]: 'all' | număr | lipsă (automat).
+        // Automat = restul din total se împarte egal; dacă nu se împarte exact, surplusul merge la primele materii bifate (câte 1).
+        // O materie cu mai puține întrebări decât partea ei dă câte are (fără repetări), iar diferența nu se mută în altă materie.
+        function planAllocation(codes, available, choices, total) {
+            const alloc = {};
+            const explicit = new Set();
+            let requested = 0;
+            for (const code of codes) {
+                const avail = available[code] || 0;
+                const choice = choices[code];
+                if (choice === 'all') { alloc[code] = avail; explicit.add(code); requested += avail; }
+                else if (Number.isInteger(choice) && choice > 0) { alloc[code] = Math.min(choice, avail); explicit.add(code); requested += choice; }
+            }
+            const autos = codes.filter(code => !explicit.has(code));
+            if (autos.length) {
+                if (!total) {
+                    autos.forEach(code => { alloc[code] = available[code] || 0; });
+                } else {
+                    const remaining = Math.max(0, total - requested);
+                    const base = Math.floor(remaining / autos.length);
+                    const extra = remaining % autos.length;
+                    autos.forEach((code, i) => { alloc[code] = Math.min(base + (i < extra ? 1 : 0), available[code] || 0); });
+                }
+            }
+            return { alloc, explicit, total: codes.reduce((n, code) => n + (alloc[code] || 0), 0) };
+        }
+
+        // Aceeași grilă introdusă de două ori (același text și aceleași variante) intră o singură dată.
+        function dedupeQuestions(list) {
+            const seen = new Set();
+            return list.filter(q => {
+                const key = q.text.trim().toLowerCase().replace(/\s+/g, ' ') + '|' + q.options.map(o => o.text.trim().toLowerCase()).sort().join('~');
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+        }
+
+        function poolFor(cfg) {
+            const subjects = new Set(cfg.subjects || []);
+            let pool = window.questionsBank.filter(q => subjects.has(q.subject));
+            pool = pool.filter(q => String(q.year || 1) === String(cfg.year));
+            if (cfg.semester !== 'ALL') pool = pool.filter(q => String(q.semester) === String(cfg.semester));
+            return dedupeQuestions(pool);
+        }
+
+        // ----- progres: prin câte întrebări ai trecut (pe acest dispozitiv) -----
+        const PROGRESS_KEY = 'quiz_progress_v1';
+        function loadProgress() {
+            try {
+                const p = JSON.parse(localStorage.getItem(PROGRESS_KEY) || 'null');
+                if (p && p.v === 1) return p;
+            } catch (e) { /* progres corupt: pornim de la zero */ }
+            return { v: 1, counts: {}, passes: {} };
+        }
+        function saveProgress(p) {
+            try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(p)); } catch (e) { /* memorie plină */ }
+        }
+
+        // Întrebările la care ai răspuns cel mai de puține ori vin primele (cele noi au 0, deci intră imediat), aleatoriu între ele.
+        // Când toate au fost parcurse, trecerea următoare începe de la capăt. O întrebare apare a doua oară abia după ce toate au apărut o dată.
+        function drawLeastSeen(pool, k) {
+            if (k <= 0) return [];
+            const progress = loadProgress();
+            const counts = progress.counts;
+            const cnt = q => counts[q.id] || 0;
+            const min = pool.length ? Math.min(...pool.map(cnt)) : 0;
+            // Întrebările rămase nefolosite dintr-o sesiune părăsită se reiau primele (dacă n-au fost parcurse între timp).
+            const inflight = new Set(progress.inflight || []);
+            const out = shuffleArray(pool.filter(q => inflight.has(q.id) && cnt(q) === min)).slice(0, k);
+            if (out.length >= k) return out;
+            const taken = new Set(out.map(q => q.id));
+            const buckets = new Map();
+            for (const q of pool) {
+                if (taken.has(q.id)) continue;
+                const c = cnt(q);
+                if (!buckets.has(c)) buckets.set(c, []);
+                buckets.get(c).push(q);
+            }
+            for (const c of [...buckets.keys()].sort((x, y) => x - y)) {
+                for (const q of shuffleArray(buckets.get(c))) {
+                    if (out.length >= k) return out;
+                    out.push(q);
+                }
+            }
+            return out;
+        }
+
+        function buildSessionList(cfg) {
+            const codes = cfg.subjects || [];
+            const pools = {};
+            const available = {};
+            for (const code of codes) {
+                pools[code] = poolFor({ ...cfg, subjects: [code] });
+                available[code] = pools[code].length;
+            }
+            const total = cfg.count === 'ALL' ? 0 : parseInt(cfg.count, 10) || 0;
+            const plan = planAllocation(codes, available, cfg.choices || {}, total);
+            let list = [];
+            for (const code of codes) list.push(...drawLeastSeen(pools[code], plan.alloc[code] || 0));
+            if (cfg.shuffleQ) list = shuffleArray(list);
+            else {                                                       // fără amestecare: ordinea din bază
+                const order = new Map(window.questionsBank.map((q, i) => [q.id, i]));
+                list.sort((x, y) => order.get(x.id) - order.get(y.id));
+            }
+            return { list, plan };
+        }
+
+        function subjectProgress(code, progress) {
+            const universe = dedupeQuestions(window.questionsBank.filter(q => q.subject === code));
+            const n = universe.length;
+            if (!n) return { n: 0, passes: 0, current: 0 };
+            const counts = universe.map(q => progress.counts[q.id] || 0);
+            const min = Math.min(...counts);
+            return {
+                n,
+                passes: Math.max(progress.passes[code] || 0, min),        // trecerile complete nu scad când se adaugă întrebări noi
+                current: counts.filter(c => c > min).length               // câte au fost parcurse în trecerea curentă
+            };
+        }
+
+        // Pornește sesiunea cu lista deja aleasă; ordinea variantelor e amestecată de fiecare dată.
+        function beginQuiz(list, cfg) {
             const prepared = list.map(q => {
                 let opts = q.options.map((opt, idx) => ({ ...opt, originalIdx: idx }));
                 if (cfg.shuffleO) opts = shuffleArray(opts);
                 return { ...q, preparedOptions: opts };
             });
-
+            if (!cfg.noCycle) {                                   // ține minte ce s-a tras, ca restul nefolosit să fie reluat
+                const p = loadProgress();
+                p.inflight = [...new Set([...(p.inflight || []), ...list.map(q => q.id)])].slice(-3000);
+                saveProgress(p);
+            }
             window.currentQuiz = {
                 questions: prepared, currentIndex: 0, scoreCorrect: 0, scoreWrong: 0,
                 userAnswers: {}, answered: false, log: [], cfg
@@ -835,6 +1012,7 @@ function shuffleArray(list) {
         function readQuizConfig() {
             return {
                 subjects: selectedCfgSubjects(),
+                choices: { ...window.cfgChoices },
                 year: document.getElementById('cfg-year').value,
                 semester: document.getElementById('cfg-semester').value,
                 count: document.getElementById('cfg-count').value,
@@ -843,55 +1021,40 @@ function shuffleArray(list) {
             };
         }
 
-        function poolFor(cfg) {
-            const subjects = new Set(cfg.subjects || []);
-            let pool = window.questionsBank.filter(q => subjects.has(q.subject));
-            pool = pool.filter(q => String(q.year || 1) === String(cfg.year));
-            if (cfg.semester !== 'ALL') pool = pool.filter(q => String(q.semester) === String(cfg.semester));
-            // aceeași grilă introdusă de două ori (același text și aceleași variante) intră o singură dată
-            const seen = new Set();
-            return pool.filter(q => {
-                const key = q.text.trim().toLowerCase().replace(/\s+/g, ' ') + '|' + q.options.map(o => o.text.trim().toLowerCase()).sort().join('~');
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-            });
-        }
-
         window.startQuiz = function() {
             const cfg = readQuizConfig();
             if (!cfg.subjects.length) {
                 showToast("Bifează cel puțin o materie pentru sesiune.", "warning");
                 return;
             }
-            const pool = poolFor(cfg);
-            if (pool.length === 0) {
+            const { list, plan } = buildSessionList(cfg);
+            if (list.length === 0) {
                 showToast("Nu există întrebări disponibile pentru filtrele selectate!", "warning");
                 return;
             }
             lastQuizConfig = cfg;
-            beginQuiz(pool, cfg);
+            beginQuiz(list, cfg);
             const wanted = cfg.count === 'ALL' ? 0 : parseInt(cfg.count, 10);
-            if (wanted && wanted > pool.length) {
-                showToast(`Sesiunea are ${pool.length} întrebări (câte sunt în materiile alese), fără repetări.`, "info");
+            if (plan.explicit.size !== cfg.subjects.length && wanted && list.length < wanted) {
+                showToast(`Sesiunea are ${list.length} întrebări (câte sunt în materiile alese), fără repetări.`, "info");
             }
         };
 
-        // Aceeași configurare, amestecată din nou (întrebări și variante în altă ordine).
+        // Aceeași configurare, cu alte întrebări (cele neparcurse încă) și variantele amestecate din nou.
         window.restartSession = function() {
             const cfg = lastQuizConfig;
-            const pool = cfg ? poolFor(cfg) : [];
-            if (!pool.length) { switchTab('quiz-setup'); return; }
-            beginQuiz(pool, cfg);
+            const { list } = cfg ? buildSessionList(cfg) : { list: [] };
+            if (!list.length) { switchTab('quiz-setup'); return; }
+            beginQuiz(list, cfg);
         };
 
-        // Doar întrebările la care s-a greșit în sesiunea tocmai terminată.
+        // Doar întrebările la care s-a greșit în sesiunea tocmai terminată (nu schimbă trecerea prin bancă).
         window.repeatMissed = function() {
             const quiz = window.currentQuiz;
             const missedIds = new Set(quiz.log.filter(x => !x.correct).map(x => x.id));
             const pool = quiz.questions.filter(q => missedIds.has(q.id));
             if (!pool.length) return;
-            beginQuiz(pool, { ...(quiz.cfg || {}), label: 'Întrebări greșite', count: 'ALL', shuffleQ: true, shuffleO: true });
+            beginQuiz(shuffleArray(pool), { ...(quiz.cfg || {}), label: 'Întrebări greșite', noCycle: true, count: 'ALL', shuffleQ: true, shuffleO: true });
         };
 
         // ---------- Statistici (pe acest dispozitiv) ----------
@@ -911,64 +1074,130 @@ function shuffleArray(list) {
             if (!names.length) return 'Mixt';
             return names.length <= 3 ? names.join(' + ') : `${names.length} materii`;
         }
+
+        // Fiecare răspuns se înregistrează pe loc: și dacă părăsești sesiunea, întrebările la care ai răspuns contează,
+        // iar cele rămase nefolosite vor fi alese în sesiunea următoare.
+        function recordAnswer(q, isCorrect, cfg) {
+            const s = loadStats();
+            const entry = s.questions[q.id] || { s: 0, w: 0 };
+            entry.s++;
+            if (!isCorrect) entry.w++;
+            entry.t = Date.now();
+            s.questions[q.id] = entry;
+            const sub = s.subjects[q.subject] || { s: 0, c: 0 };
+            sub.s++;
+            if (isCorrect) sub.c++;
+            s.subjects[q.subject] = sub;
+            saveStats(s);
+            if (cfg?.noCycle) return;
+            const p = loadProgress();
+            p.counts[q.id] = (p.counts[q.id] || 0) + 1;
+            p.inflight = (p.inflight || []).filter(id => id !== q.id);
+            p.passes[q.subject] = subjectProgress(q.subject, p).passes;
+            saveProgress(p);
+        }
+
         function recordSession(quiz) {
             if (!quiz.log.length) return;
             const s = loadStats();
-            const now = Date.now();
-            s.sessions.push({ t: now, total: quiz.log.length, correct: quiz.log.filter(x => x.correct).length, label: sessionLabel(quiz.cfg) });
+            s.sessions.push({ t: Date.now(), total: quiz.log.length, correct: quiz.log.filter(x => x.correct).length, label: sessionLabel(quiz.cfg) });
             if (s.sessions.length > 200) s.sessions = s.sessions.slice(-200);
-            for (const x of quiz.log) {
-                const e = s.questions[x.id] || { s: 0, w: 0 };
-                e.s++; if (!x.correct) e.w++;
-                e.t = now;
-                s.questions[x.id] = e;
-                const sub = s.subjects[x.subject] || { s: 0, c: 0 };
-                sub.s++; if (x.correct) sub.c++;
-                s.subjects[x.subject] = sub;
-            }
             saveStats(s);
         }
 
         const pctOf = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
+        // O întrebare rămâne în lista „greșite” cât timp a fost greșită de cel puțin tot atâtea ori cât a fost corectă.
+        // 5 din 10 -> rămâne; 5 din 11 -> dispare; 7 din 14 -> rămâne; 7 din 15 -> dispare.
+        function isTroublesome(e) { return !!e && e.w > 0 && e.w >= e.s - e.w; }
+
+        function qualifier(pct) {
+            if (pct >= 90) return { emoji: '🏆', label: 'Excelent', cls: 'text-emerald-300', bar: 'bg-emerald-500' };
+            if (pct >= 75) return { emoji: '🟢', label: 'Foarte bine', cls: 'text-emerald-400', bar: 'bg-emerald-500' };
+            if (pct >= 60) return { emoji: '🙂', label: 'Bine', cls: 'text-lime-300', bar: 'bg-lime-500' };
+            if (pct >= 50) return { emoji: '🟡', label: 'Suficient', cls: 'text-amber-400', bar: 'bg-amber-500' };
+            return { emoji: '🔴', label: 'Insuficient', cls: 'text-red-400', bar: 'bg-red-500' };
+        }
+
+        // „100 de întrebări”, „19 întrebări”, „1 întrebare”, „1.000 de întrebări”
+        function roCount(n, one, many) {
+            if (n === 1) return `1 ${one}`;
+            const m = n % 100;
+            const needsDe = n !== 0 && (m === 0 || m >= 20);
+            return `${n.toLocaleString('ro-RO')} ${needsDe ? 'de ' : ''}${many}`;
+        }
+
+        window.statsShown = {};                       // câte întrebări greșite se văd pe materie: 2, apoi câte 10 în plus
+        window.showMoreWrong = function(code) {
+            const current = window.statsShown[code] || 2;
+            window.statsShown[code] = current === 2 ? 12 : current + 10;
+            renderStats();
+        };
+
         window.renderStats = function() {
             const box = document.getElementById('stats-content');
             if (!box) return;
             const s = loadStats();
-            const answered = s.sessions.reduce((n, x) => n + x.total, 0);
-            const correct = s.sessions.reduce((n, x) => n + x.correct, 0);
+            const progress = loadProgress();
+            const answered = Object.values(s.subjects).reduce((n, v) => n + v.s, 0);
+            const correct = Object.values(s.subjects).reduce((n, v) => n + v.c, 0);
 
-            if (!s.sessions.length) {
+            if (!answered) {
                 box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-8 text-center text-slate-400 text-sm">
                     <i class="fa-solid fa-chart-column text-3xl text-slate-600 mb-2"></i>
-                    <p>Nu ai încă nicio sesiune terminată. Termină o sesiune de exersare și statisticile apar aici.</p></div>`;
+                    <p>Nu ai încă nicio întrebare rezolvată. Fă o sesiune de exersare și statisticile apar aici.</p></div>`;
                 return;
             }
 
-            const subjectRows = Object.entries(s.subjects)
-                .map(([code, v]) => ({ code, ...v, pct: pctOf(v.c, v.s) }))
-                .sort((a, b) => a.pct - b.pct)
-                .map(v => `
-                    <div class="space-y-1">
-                        <div class="flex justify-between text-xs text-slate-300 gap-3">
-                            <span class="truncate">${escapeHtml(getSubjectLabel(v.code))}</span>
-                            <span class="shrink-0 font-semibold ${v.pct >= 70 ? 'text-emerald-400' : v.pct >= 50 ? 'text-amber-400' : 'text-red-400'}">${v.c}/${v.s} · ${v.pct}%</span>
-                        </div>
-                        <div class="h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${v.pct >= 70 ? 'bg-emerald-500' : v.pct >= 50 ? 'bg-amber-500' : 'bg-red-500'}" style="width:${v.pct}%"></div></div>
-                    </div>`).join('');
+            const wrongByCode = {};
+            for (const q of dedupeQuestions(window.questionsBank)) {
+                const e = s.questions[q.id];
+                if (isTroublesome(e)) (wrongByCode[q.subject] = wrongByCode[q.subject] || []).push({ q, e });
+            }
+            for (const list of Object.values(wrongByCode)) list.sort((x, y) => (y.e.w / y.e.s) - (x.e.w / x.e.s) || y.e.w - x.e.w);
+            const wrongTotal = Object.values(wrongByCode).reduce((n, list) => n + list.length, 0);
 
-            const hardest = Object.entries(s.questions)
-                .filter(([id, v]) => v.w > 0 && window.questionsBank.some(q => q.id === id))
-                .sort((a, b) => (b[1].w / b[1].s) - (a[1].w / a[1].s) || b[1].w - a[1].w)
-                .slice(0, 10);
-            const allMissed = Object.entries(s.questions).filter(([id, v]) => v.w > 0 && window.questionsBank.some(q => q.id === id)).length;
-            const hardestRows = hardest.map(([id, v]) => {
-                const q = window.questionsBank.find(item => item.id === id);
-                const text = q.text.length > 170 ? q.text.slice(0, 170) + '…' : q.text;
-                return `<li class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-300 space-y-1">
-                    <div class="break-words">${escapeHtml(text)}</div>
-                    <div class="text-red-400 font-semibold">greșită de ${v.w} din ${v.s} ori</div></li>`;
-            }).join('');
+            const known = new Set(window.questionsBank.map(q => q.subject));
+            const codes = [
+                ...window.subjectCategories.map(c => c.code).filter(code => known.has(code)),
+                ...[...known].filter(code => !window.subjectCategories.some(c => c.code === code))
+            ];
+            const started = codes.filter(code => s.subjects[code]?.s);
+            const notStarted = codes.filter(code => !s.subjects[code]?.s);
+
+            const block = code => {
+                const sub = s.subjects[code];
+                const pct = pctOf(sub.c, sub.s);
+                const qf = qualifier(pct);
+                const pr = subjectProgress(code, progress);
+                const wrong = wrongByCode[code] || [];
+                const shown = window.statsShown[code] || 2;
+                const passesText = pr.passes === 0 ? `Încă nicio trecere completă prin ${roCount(pr.n, 'întrebare', 'întrebări')}`
+                    : pr.passes === 1 ? `Ai trecut o dată prin ${roCount(pr.n, 'întrebare', 'întrebări')}`
+                    : `Ai trecut de ${pr.passes} ori prin ${roCount(pr.n, 'întrebare', 'întrebări')}`;
+                const wrongRows = wrong.slice(0, shown).map(({ q, e }) => {
+                    const text = q.text.length > 170 ? q.text.slice(0, 170) + '…' : q.text;
+                    return `<li class="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-slate-300 space-y-1">
+                        <div class="break-words">${escapeHtml(text)}</div>
+                        <div class="text-red-400 font-semibold">greșită de ${e.w} din ${e.s} ori</div></li>`;
+                }).join('');
+                return `<section class="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                        <h3 class="font-bold text-white text-sm break-words min-w-0">${escapeHtml(code)} · ${escapeHtml(getSubjectLabel(code))}</h3>
+                        <div class="flex items-center gap-3 shrink-0">
+                            <span class="text-xs font-semibold ${qf.cls}">${qf.emoji} ${qf.label} · ${pct}%</span>
+                            ${wrong.length ? `<button data-code="${escapeHtml(code)}" onclick="practiceMissedFromStats(this.dataset.code)" class="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold transition-all"><i class="fa-solid fa-rotate-right mr-1"></i> Exersează greșitele (${wrong.length})</button>` : ''}
+                        </div>
+                    </div>
+                    <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${qf.bar}" style="width:${pct}%"></div></div>
+                    <div class="flex items-center gap-2 text-[11px] text-slate-500">
+                        <div class="w-16 h-1 rounded-full bg-slate-800 overflow-hidden shrink-0"><div class="h-full bg-amber-500/70" style="width:${pctOf(pr.current, pr.n)}%"></div></div>
+                        <span>${passesText} · în trecerea curentă ${pr.current}/${pr.n}</span>
+                    </div>
+                    ${wrongRows ? `<ul class="space-y-2 pt-1">${wrongRows}</ul>` : ''}
+                    ${wrong.length > shown ? `<button data-code="${escapeHtml(code)}" onclick="showMoreWrong(this.dataset.code)" class="text-xs text-amber-400 hover:text-amber-300 font-semibold">Mai multe (${wrong.length - shown} rămase)</button>` : ''}
+                </section>`;
+            };
 
             const recent = [...s.sessions].reverse().slice(0, 8).map(x => `
                 <li class="flex justify-between gap-3 text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
@@ -976,35 +1205,163 @@ function shuffleArray(list) {
                     <span class="shrink-0 font-semibold text-amber-300">${x.correct}/${x.total} · ${pctOf(x.correct, x.total)}%</span>
                 </li>`).join('');
 
+            const overall = qualifier(pctOf(correct, answered));
             box.innerHTML = `
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center"><span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Sesiuni</span><p class="text-3xl font-black text-white">${s.sessions.length}</p></div>
                     <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center"><span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Întrebări rezolvate</span><p class="text-3xl font-black text-amber-400">${answered}</p></div>
-                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center"><span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Acuratețe</span><p class="text-3xl font-black text-emerald-400">${pctOf(correct, answered)}%</p></div>
+                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-1">
+                        <span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Acuratețe</span>
+                        <p class="text-3xl font-black ${overall.cls}">${pctOf(correct, answered)}%</p>
+                        <p class="text-xs font-semibold ${overall.cls}">${overall.emoji} ${overall.label}</p>
+                        ${wrongTotal ? `<button onclick="practiceMissedFromStats()" class="mt-1 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs transition-all"><i class="fa-solid fa-rotate-right mr-1"></i> Exersează toate greșitele (${wrongTotal})</button>` : ''}
+                    </div>
                 </div>
-                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-layer-group text-amber-400"></i> Pe materii (de la cele mai slabe)</h3>${subjectRows}</div>
-                ${hardestRows ? `<div class="space-y-3">
-                    <div class="flex flex-wrap items-center justify-between gap-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-circle-xmark text-red-400"></i> Cele mai greșite întrebări</h3>
-                    <button onclick="practiceMissedFromStats()" class="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition-all"><i class="fa-solid fa-rotate-right mr-1.5"></i> Exersează toate greșitele (${allMissed})</button></div>
-                    <ul class="space-y-2">${hardestRows}</ul></div>` : ''}
-                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-amber-400"></i> Ultimele sesiuni</h3><ul class="space-y-2">${recent}</ul></div>`;
+                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-layer-group text-amber-400"></i> Pe materii</h3>
+                    ${started.map(block).join('')}
+                    ${notStarted.length ? `<p class="text-[11px] text-slate-500">Neîncepute: ${notStarted.map(code => escapeHtml(code)).join(', ')}</p>` : ''}
+                </div>
+                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-amber-400"></i> Ultimele sesiuni</h3><ul class="space-y-2">${recent || '<li class="text-xs text-slate-500">Nicio sesiune terminată încă.</li>'}</ul></div>`;
         };
 
-        window.practiceMissedFromStats = function() {
+        // Exersează întrebările „greșite” (după regula de mai sus): toate sau doar ale unei materii.
+        window.practiceMissedFromStats = function(code) {
             const s = loadStats();
-            const pool = window.questionsBank.filter(q => s.questions[q.id]?.w > 0);
+            let pool = dedupeQuestions(window.questionsBank.filter(q => isTroublesome(s.questions[q.id])));
+            if (code) pool = pool.filter(q => q.subject === code);
             if (!pool.length) { showToast('Nu ai întrebări greșite de repetat.', 'info'); return; }
-            const cfg = { subjects: null, label: 'Întrebări greșite', year: 'ALL', semester: 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true };
             lastQuizConfig = null;
-            beginQuiz(pool, cfg);
+            beginQuiz(shuffleArray(pool), {
+                subjects: null, label: code ? `Greșite: ${getSubjectLabel(code)}` : 'Întrebări greșite', noCycle: true,
+                year: 'ALL', semester: 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true
+            });
         };
 
         window.resetStats = function() {
-            if (!confirm('Ștergi toate statisticile de pe acest dispozitiv?')) return;
-            try { localStorage.removeItem(STATS_KEY); } catch (e) { /* ignorat */ }
+            if (!confirm('Ștergi toate statisticile de pe acest dispozitiv, inclusiv progresul prin întrebări (începi trecerile de la zero)?')) return;
+            try { localStorage.removeItem(STATS_KEY); localStorage.removeItem(PROGRESS_KEY); } catch (e) { /* ignorat */ }
             renderStats();
-            showToast('Statisticile au fost șterse.', 'info');
+            showToast('Statisticile și progresul au fost șterse.', 'info');
         };
+
+        // ---------- Like / dislike pe întrebări (pe acest dispozitiv un singur vot per întrebare, se poate schimba) ----------
+        const QVOTES_KEY = 'quiz_qvotes_v1';
+        function loadQVotes() {
+            try { return JSON.parse(localStorage.getItem(QVOTES_KEY) || '{}') || {}; } catch (e) { return {}; }
+        }
+        function updateVoteButtons(q) {
+            const mine = loadQVotes()[q.id];
+            const set = (id, active, onCls, icon) => {
+                const btn = document.getElementById(id);
+                if (!btn) return;
+                btn.className = `px-2 py-1 rounded-lg transition-colors flex items-center gap-1 ${active ? onCls : 'text-slate-500 hover:text-slate-300'}`;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.querySelector('i').className = `${active ? 'fa-solid' : 'fa-regular'} ${icon}`;
+            };
+            set('btn-like', mine === 'LIKE', 'text-emerald-400', 'fa-thumbs-up');
+            set('btn-dislike', mine === 'DISLIKE', 'text-red-400', 'fa-thumbs-down');
+            document.getElementById('like-count').textContent = q.likes || 0;
+            document.getElementById('dislike-count').textContent = q.dislikes || 0;
+        }
+        window.voteCurrentQuestion = async function(vote) {
+            const quiz = window.currentQuiz;
+            const q = quiz.questions[quiz.currentIndex];
+            if (!q) return;
+            const votes = loadQVotes();
+            const prev = votes[q.id] || 'NONE';
+            const next = prev === vote ? 'NONE' : vote;                // al doilea click pe același buton retrage votul
+            try {
+                const res = await api('voteQuestion', { id: q.id, vote: next, prev });
+                for (const target of [q, window.questionsBank.find(item => item.id === q.id)]) {
+                    if (target) { target.likes = res.likes; target.dislikes = res.dislikes; }
+                }
+                if (next === 'NONE') delete votes[q.id]; else votes[q.id] = next;
+                try { localStorage.setItem(QVOTES_KEY, JSON.stringify(votes)); } catch (e) { /* ignorat */ }
+                updateVoteButtons(q);
+            } catch (err) {
+                showToast(err.message || 'Votul nu a putut fi înregistrat.', 'error');
+            }
+        };
+
+        // ---------- Ecran complet (doar quiz-ul) ----------
+        const FS_PREF_KEY = 'quiz_fs_orientation';
+        const isTouchDevice = () => !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        let fsOrientation = (() => { try { return localStorage.getItem(FS_PREF_KEY) || 'landscape'; } catch (e) { return 'landscape'; } })();
+        let fsNative = false;
+        let fsLocked = false;
+
+        function fsSection() { return document.getElementById('tab-quiz-active'); }
+
+        function syncFsRotation() {
+            const section = fsSection();
+            if (!section || !fsOpen) return;
+            // fără blocare nativă a orientării (ex. iPhone): „orizontal” pe un ecran vertical = conținutul rotit cu CSS
+            const rotate = fsOrientation === 'landscape' && !fsLocked && window.innerHeight > window.innerWidth;
+            section.classList.toggle('quiz-fs-rotate', rotate);
+        }
+
+        function markOrientationButtons() {
+            document.getElementById('fs-landscape')?.classList.toggle('fs-active', fsOrientation === 'landscape');
+            document.getElementById('fs-portrait')?.classList.toggle('fs-active', fsOrientation === 'portrait');
+        }
+
+        window.setQuizOrientation = async function(mode) {
+            fsOrientation = mode;
+            try { localStorage.setItem(FS_PREF_KEY, mode); } catch (e) { /* ignorat */ }
+            fsLocked = false;
+            try {
+                if (screen.orientation && screen.orientation.lock && document.fullscreenElement) {
+                    await screen.orientation.lock(mode);
+                    fsLocked = true;
+                }
+            } catch (e) { /* nesuportat sau refuzat: folosim rotirea CSS */ }
+            markOrientationButtons();
+            syncFsRotation();
+        };
+
+        window.enterQuizFullscreen = async function() {
+            const section = fsSection();
+            if (!section || section.classList.contains('hidden') || fsOpen) return;
+            fsOpen = true;
+            section.classList.add('quiz-fs');
+            document.body.classList.add('quiz-fs-open');
+            const toast = document.getElementById('toast-container');
+            if (toast) document.getElementById('quiz-fs-stage').appendChild(toast);   // notificările rămân vizibile (și rotite odată cu quiz-ul)
+            const touch = isTouchDevice();
+            document.getElementById('fs-orient')?.classList.toggle('hidden', !touch);
+            try {
+                const request = section.requestFullscreen || section.webkitRequestFullscreen;
+                if (request) { await request.call(section, { navigationUI: 'hide' }); fsNative = !!(document.fullscreenElement || document.webkitFullscreenElement); }
+            } catch (e) { fsNative = false; }                      // ex. iPhone: rămâne ecranul complet „în pagină”
+            if (touch) await setQuizOrientation(fsOrientation); else syncFsRotation();
+            markOrientationButtons();
+        };
+
+        window.exitQuizFullscreen = function() {
+            const section = fsSection();
+            if (!fsOpen) return;
+            fsOpen = false;
+            const wasNative = fsNative;
+            fsNative = false;
+            fsLocked = false;
+            section?.classList.remove('quiz-fs', 'quiz-fs-rotate');
+            document.body.classList.remove('quiz-fs-open');
+            const toast = document.getElementById('toast-container');
+            if (toast) document.body.appendChild(toast);
+            try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignorat */ }
+            try { if (wasNative && (document.fullscreenElement || document.webkitFullscreenElement)) (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { /* ignorat */ }
+        };
+
+        function initQuizFullscreen() {
+            document.addEventListener('fullscreenchange', () => { if (fsOpen && fsNative && !document.fullscreenElement) exitQuizFullscreen(); });
+            document.addEventListener('webkitfullscreenchange', () => { if (fsOpen && fsNative && !document.webkitFullscreenElement) exitQuizFullscreen(); });
+            window.addEventListener('resize', syncFsRotation);
+            window.addEventListener('orientationchange', syncFsRotation);
+            document.addEventListener('keydown', e => { if (e.key === 'Escape' && fsOpen) exitQuizFullscreen(); });
+            // fereastra „Propune modificare” nu se poate vedea în ecran complet: ieșim din el înainte
+            const originalPropose = window.proposeCurrentQuizQuestion;
+            window.proposeCurrentQuizQuestion = function() { if (fsOpen) exitQuizFullscreen(); originalPropose(); };
+        }
 
 
         window.renderCurrentQuestion = function() {
@@ -1023,6 +1380,7 @@ function shuffleArray(list) {
             document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
             document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
             document.getElementById('quiz-question-text').textContent = q.text;
+            updateVoteButtons(q);
 
             const correctCount = q.options.filter(o => o.correct).length;
             const multiBadge = document.getElementById('badge-multi-correct');
@@ -1120,6 +1478,7 @@ function shuffleArray(list) {
             if (isFullyCorrect) quiz.scoreCorrect++;
             else quiz.scoreWrong++;
             quiz.log.push({ id: q.id, subject: q.subject, correct: isFullyCorrect });
+            recordAnswer(q, isFullyCorrect, quiz.cfg);
 
             document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
             document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
@@ -1238,6 +1597,7 @@ function shuffleArray(list) {
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">${escapeHtml(getSubjectLabel(q.subject))}</span>
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Anul ${q.year || 1}</span>
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Semestrul ${q.semester || 1}</span>
+                                ${(q.likes || q.dislikes) ? `<span class="text-xs text-slate-500" title="Voturile colegilor">👍 ${q.likes || 0} · 👎 ${q.dislikes || 0}</span>` : ''}
                                 ${correctCount > 1 ? '<span class="px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold"><i class="fa-solid fa-bolt mr-1"></i> Multi</span>' : ''}
                             </div>
                             <div class="flex items-center space-x-1.5 w-full sm:w-auto justify-end flex-wrap gap-y-1">
@@ -1687,7 +2047,7 @@ function shuffleArray(list) {
             const activeTab = document.getElementById('tab-quiz-active');
             if (!activeTab || activeTab.classList.contains('hidden')) return;
 
-            const targetTag = e.target.tagName.toLowerCase();
+            const targetTag = (e.target.tagName || '').toLowerCase();
             if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select') return;
 
             const key = e.key.toUpperCase();
@@ -1734,6 +2094,7 @@ function shuffleArray(list) {
         // ---------- Pornire ----------
         renderSubjectSelects();
         updateAdminUI();
+        initQuizFullscreen();
         restoreCfgCount();
         updateCfgSummary();
         loadAll();
