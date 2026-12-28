@@ -99,19 +99,22 @@
                         <h1 class="text-sm sm:text-lg font-bold tracking-tight text-white flex items-center gap-2 truncate">
                             Quiz Drept <span class="hidden min-[480px]:block text-xs bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 font-semibold shrink-0">Anul I</span>
                         </h1>
-                        <p class="text-xs text-slate-400 hidden sm:block truncate">Platformă de Studiu & Colaborare</p>
+                        <p class="text-xs text-slate-400 hidden sm:block truncate">Platformă de Studiu &amp; Colaborare</p>
                     </div>
                 </div>
 
-
                 <!-- Status & Action Indicator -->
-                <div class="flex items-center space-x-2 sm:space-x-3 shrink-0">
+                <div class="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
                     <div id="connection-status" class="hidden xl:flex items-center text-xs px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">
                         <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse mr-2" id="status-dot"></span>
                         <span id="status-text">Conectare...</span>
                     </div>
+                    <!-- User Login / Account Button -->
+                    <button id="btn-user" onclick="userButtonClick()" title="Conectare / Cont progres" class="px-2.5 sm:px-3 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all max-w-[140px] sm:max-w-[200px]">
+                        <i class="fa-solid fa-user sm:mr-1.5 shrink-0"></i> <span id="btn-user-label" class="hidden sm:inline truncate">Conectare</span>
+                    </button>
                     <!-- Link spre Drive -->
-                    <a href="/" id="driveLinkHeader" title="Înapoi la Drive" class="px-3 py-2 rounded-lg font-semibold text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
+                    <a href="/" id="driveLinkHeader" title="Înapoi la Drive" class="px-2.5 sm:px-3 py-2 rounded-lg font-semibold text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
                         <i class="fa-solid fa-folder-open lg:mr-1.5"></i> <span class="hidden lg:inline">Drive</span>
                     </a>
                     <!-- Admin Button -->
@@ -119,18 +122,18 @@
                         <i class="fa-solid fa-user-shield lg:mr-1.5"></i> <span id="btn-admin-label" class="hidden lg:inline">Admin</span>
                     </button>
                     <!-- Settings Button -->
-                    <button onclick="openSettings()" title="Setări categorii" class="px-3 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
+                    <button onclick="openSettings()" title="Setări categorii" class="px-2.5 sm:px-3 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
                         <i class="fa-solid fa-gear lg:mr-1.5"></i> <span class="hidden lg:inline">Setări</span>
                     </button>
                     <!-- Propose Question Button -->
-                    <button onclick="openQuestionModal(true)" class="bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 px-3.5 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center shadow-md hover:shadow-amber-500/20 transition-all">
-                        <i class="fa-solid fa-lightbulb sm:mr-1.5"></i> <span class="hidden sm:inline">Propune Grilă</span><span class="sm:hidden">Propune</span>
+                    <button onclick="openQuestionModal(true)" class="bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 px-3 sm:px-3.5 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center shadow-md hover:shadow-amber-500/20 transition-all">
+                        <i class="fa-solid fa-lightbulb sm:mr-1.5"></i> <span class="hidden sm:inline">Propune Grilă</span><span class="sm:hidden ml-1">Propune</span>
                     </button>
                 </div>
             </div>
         </div>
 
-        <!-- Desktop Nav Bar (rând separat, ca pe telefon) -->
+        <!-- Desktop Nav Bar -->
         <div class="hidden md:block border-t border-slate-800 bg-slate-900/90">
             <nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-1.5 flex overflow-x-auto nav-scroll">
                 <div class="flex space-x-1 mx-auto shrink-0">
@@ -149,29 +152,32 @@
                     <button id="nav-stats" onclick="switchTab('stats')" class="px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all border-transparent text-slate-300 hover:text-white hover:bg-slate-800">
                         <i class="fa-solid fa-chart-column hidden lg:inline-block lg:mr-1.5"></i> Statistici
                     </button>
+                    <button id="nav-admin" onclick="switchTab('admin')" class="hidden px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all border-transparent text-emerald-300 hover:text-white hover:bg-slate-800">
+                        <i class="fa-solid fa-chart-pie hidden lg:inline-block lg:mr-1.5 text-emerald-400"></i> Panou Admin
+                    </button>
                 </div>
             </nav>
         </div>
 
         <!-- Mobile Nav Bar -->
         <div class="md:hidden flex border-t border-slate-800 bg-slate-900/90 text-[9px] min-[400px]:text-[10px] sm:text-xs">
-            <button onclick="switchTab('quiz-setup')" class="flex-auto py-2 text-center text-amber-400 font-medium border-b-2 border-amber-400 truncate px-0.5">
+            <button id="mnav-quiz-setup" onclick="switchTab('quiz-setup')" class="flex-auto py-2 text-center text-amber-400 font-medium border-b-2 border-amber-400 truncate px-0.5">
                 <i class="fa-solid fa-play block mb-1 text-xs"></i> Exersare
             </button>
-            <button onclick="switchTab('questions-bank')" class="flex-auto py-2 text-center text-slate-400 font-medium truncate px-0.5">
+            <button id="mnav-questions-bank" onclick="switchTab('questions-bank')" class="flex-auto py-2 text-center text-slate-400 font-medium border-b-2 border-transparent truncate px-0.5">
                 <i class="fa-solid fa-database block mb-1 text-xs"></i> Întrebări
             </button>
-            <button onclick="switchTab('proposals')" class="flex-auto py-2 text-center text-slate-400 font-medium truncate px-0.5">
+            <button id="mnav-proposals" onclick="switchTab('proposals')" class="flex-auto py-2 text-center text-slate-400 font-medium border-b-2 border-transparent truncate px-0.5">
                 <i class="fa-solid fa-lightbulb block mb-1 text-xs text-amber-400"></i> Propuneri
             </button>
-            <button onclick="switchTab('backup')" class="flex-auto py-2 text-center text-slate-400 font-medium truncate px-0.5">
+            <button id="mnav-backup" onclick="switchTab('backup')" class="flex-auto py-2 text-center text-slate-400 font-medium border-b-2 border-transparent truncate px-0.5">
                 <i class="fa-solid fa-file-arrow-up block mb-1 text-xs"></i> Backup
             </button>
-            <button onclick="switchTab('stats')" class="flex-auto py-2 text-center text-slate-400 font-medium truncate px-0.5">
+            <button id="mnav-stats" onclick="switchTab('stats')" class="flex-auto py-2 text-center text-slate-400 font-medium border-b-2 border-transparent truncate px-0.5">
                 <i class="fa-solid fa-chart-column block mb-1 text-xs"></i> Statistici
             </button>
-            <button onclick="openSettings()" class="flex-auto py-2 text-center text-slate-400 font-medium truncate px-0.5">
-                <i class="fa-solid fa-gear block mb-1 text-xs"></i> Setări
+            <button id="mnav-admin" onclick="switchTab('admin')" class="hidden flex-auto py-2 text-center text-emerald-400 font-medium border-b-2 border-transparent truncate px-0.5">
+                <i class="fa-solid fa-chart-pie block mb-1 text-xs"></i> Admin
             </button>
         </div>
     </header>
@@ -180,12 +186,15 @@
 
         <!-- ================= TAB 1: QUIZ SETUP & TUTORIAL ================= -->
         <section id="tab-quiz-setup" class="space-y-6">
-            
+
+            <!-- Quick Study / Sync Banner -->
+            <div id="quick-study-bar" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl"></div>
+
             <!-- Tutorial & Scurtături Section -->
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl space-y-4">
                 <div class="flex items-center justify-between border-b border-slate-800 pb-3">
                     <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                        <i class="fa-solid fa-circle-question text-amber-400"></i> Tutorial & Scurtături de Tastatură
+                        <i class="fa-solid fa-circle-question text-amber-400"></i> Tutorial &amp; Scurtături de Tastatură
                     </h3>
                     <span class="text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20 font-semibold">Ghid rapid</span>
                 </div>
@@ -193,17 +202,17 @@
                     <div class="space-y-2 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                         <div class="font-bold text-amber-300 flex items-center gap-1.5"><i class="fa-solid fa-play"></i> Cum funcționează?</div>
                         <ul class="space-y-1.5 list-disc list-inside text-slate-400 leading-relaxed">
-                            <li>Alege anul de studiu, semestrul și bifează materiile dorite din opțiunile de mai jos.</li>
-                            <li>Bifează răspunsurile corecte în timpul testului (unele grile au mai multe variante corecte).</li>
-                            <li>Apasă pe <strong class="text-slate-200">Validează Răspunsul</strong> pentru a vedea explicația juridică și articolele relevante.</li>
-                            <li>Folosește butonul <strong class="text-amber-400">Propune Grilă</strong> din meniul superior pentru a contribui cu întrebări noi sau modificări.</li>
+                            <li>Alege <strong class="text-slate-200">Mod Exersare</strong> (feedback imediat + repetiție spațiată) sau <strong class="text-amber-300">Simulare Examen</strong> (cronometru &amp; corectare la final).</li>
+                            <li>Folosește butonul <strong class="text-slate-200">Nu știu</strong> în modul exersare dacă nu ești sigur, ca să vezi direct explicația fără să ghicești la noroc.</li>
+                            <li>Salvează întrebările „capcană” cu <i class="fa-regular fa-bookmark text-amber-400"></i> și creează-ți un cont simplu cu PIN ca să ai progresul sincronizat pe telefon și laptop.</li>
                         </ul>
                     </div>
                     <div class="space-y-2 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                         <div class="font-bold text-amber-300 flex items-center gap-1.5"><i class="fa-solid fa-keyboard"></i> Scurtături de tastatură utile</div>
                         <ul class="space-y-1.5 list-disc list-inside text-slate-400 leading-relaxed">
                             <li>Tastele <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">1-6</kbd> sau <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">A-F</kbd>: Selectează sau deselectează rapid opțiunile de răspuns.</li>
-                            <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">Enter</kbd>: Validează răspunsul curent sau avansează direct la următoarea întrebare.</li>
+                            <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">Enter</kbd>: Validează răspunsul curent sau avansează la următoarea întrebare.</li>
+                            <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">N</kbd>: „Nu știu” (arată răspunsul) în Exersare. <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&larr;</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&rarr;</kbd>: Navigare în Simulare Examen.</li>
                         </ul>
                     </div>
                 </div>
@@ -215,11 +224,47 @@
 
                 <div class="max-w-3xl mx-auto space-y-6">
                     <div class="text-center space-y-2">
-                        <h2 class="text-xl sm:text-3xl font-bold text-white tracking-tight">Configurare Sesiune de Exersare</h2>
-                        <p class="text-slate-400 text-sm">Alege materiile, semestrul și opțiunile de amestecare pentru a începe testul.</p>
+                        <h2 class="text-xl sm:text-3xl font-bold text-white tracking-tight">Configurare Sesiune de Studiu</h2>
+                        <p class="text-slate-400 text-sm">Alege modul de lucru, materiile și opțiunile pentru a începe testul.</p>
                     </div>
 
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
+                    <!-- Mode Selector -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button type="button" id="mode-btn-practice" onclick="setQuizMode('practice')" class="text-left p-4 rounded-xl border-2 border-amber-500 bg-amber-500/10 transition-all">
+                            <div class="flex items-center gap-2 font-bold text-white text-sm">
+                                <i class="fa-solid fa-graduation-cap text-amber-400"></i> Mod Exersare
+                            </div>
+                            <p class="text-xs text-slate-400 mt-1">Feedback imediat după fiecare grilă, explicații pe loc și buton „Nu știu”.</p>
+                        </button>
+                        <button type="button" id="mode-btn-exam" onclick="setQuizMode('exam')" class="text-left p-4 rounded-xl border border-slate-700 bg-slate-950 hover:border-amber-500/50 transition-all">
+                            <div class="flex items-center gap-2 font-bold text-white text-sm">
+                                <i class="fa-solid fa-stopwatch text-amber-400"></i> Simulare Examen
+                            </div>
+                            <p class="text-xs text-slate-400 mt-1">Cronometru, navigare liberă între grile și corectare completă abia la predare.</p>
+                        </button>
+                    </div>
+
+                    <!-- Exam Mode Options -->
+                    <div id="cfg-exam-options" class="hidden bg-slate-950/80 border border-amber-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="space-y-0.5">
+                            <div class="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                                <i class="fa-solid fa-clock"></i> Timp Simulare Examen
+                            </div>
+                            <p class="text-xs text-slate-400">La expirarea timpului examenul se predă automat.</p>
+                        </div>
+                        <select id="cfg-exam-time" onchange="saveCfgPrefs()" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
+                            <option value="per_60">1 min / întrebare</option>
+                            <option value="per_90" selected>1,5 min / întrebare (recomandat)</option>
+                            <option value="per_120">2 min / întrebare</option>
+                            <option value="fixed_30">30 minute fix</option>
+                            <option value="fixed_45">45 minute fix</option>
+                            <option value="fixed_60">60 minute fix</option>
+                            <option value="fixed_90">90 minute fix</option>
+                            <option value="fixed_120">120 minute fix</option>
+                        </select>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
                         <!-- Select An -->
                         <div class="space-y-2">
                             <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
@@ -276,26 +321,30 @@
                             </select>
                         </div>
 
-                        <!-- Local Shuffle Options -->
-                        <div class="space-y-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800 flex flex-col justify-center">
-                            <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                                <i class="fa-solid fa-shuffle text-amber-400 mr-1.5"></i> Reglaje Amestecare Locală
+                        <!-- Reglaje Sesiune -->
+                        <div class="space-y-2.5 bg-slate-950/60 p-4 rounded-xl border border-slate-800 flex flex-col justify-center">
+                            <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-0.5">
+                                <i class="fa-solid fa-sliders text-amber-400 mr-1.5"></i> Reglaje Sesiune
                             </label>
-                            <label class="flex items-center justify-between cursor-pointer group">
+                            <label class="flex items-center justify-between gap-2 cursor-pointer group">
                                 <span class="text-sm text-slate-300 group-hover:text-white transition-colors">Amestecă ordinea întrebărilor</span>
-                                <input type="checkbox" id="cfg-shuffle-questions" checked class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500">
+                                <input type="checkbox" id="cfg-shuffle-questions" checked onchange="saveCfgPrefs()" class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
                             </label>
-                            <label class="flex items-center justify-between cursor-pointer group">
+                            <label class="flex items-center justify-between gap-2 cursor-pointer group">
                                 <span class="text-sm text-slate-300 group-hover:text-white transition-colors">Amestecă opțiunile de răspuns</span>
-                                <input type="checkbox" id="cfg-shuffle-options" checked class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500">
+                                <input type="checkbox" id="cfg-shuffle-options" checked onchange="saveCfgPrefs()" class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
+                            </label>
+                            <label class="flex items-center justify-between gap-2 cursor-pointer group" title="La examen nu ți se spune dacă întrebarea are mai multe răspunsuri corecte">
+                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors">Ascunde indiciul de răspuns multiplu</span>
+                                <input type="checkbox" id="cfg-hide-multi" onchange="saveCfgPrefs()" class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
                             </label>
                         </div>
                     </div>
 
                     <!-- Start Button -->
                     <div class="pt-4">
-                        <button onclick="startQuiz()" class="w-full py-4 bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 hover:from-amber-400 hover:to-yellow-500 text-slate-950 font-bold text-base sm:text-lg rounded-xl shadow-xl hover:shadow-amber-500/20 transition-all transform active:scale-[0.99] flex items-center justify-center gap-2">
-                            <i class="fa-solid fa-graduation-cap text-xl"></i> Începe Sesiunea de Exersare
+                        <button id="btn-start-quiz" onclick="startQuiz()" class="w-full py-4 bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 hover:from-amber-400 hover:to-yellow-500 text-slate-950 font-bold text-base sm:text-lg rounded-xl shadow-xl hover:shadow-amber-500/20 transition-all transform active:scale-[0.99] flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-graduation-cap text-xl"></i> <span id="btn-start-quiz-label">Începe Sesiunea de Exersare</span>
                         </button>
                     </div>
                 </div>
@@ -313,9 +362,9 @@
                 </span>
                 <button type="button" onclick="exitQuizFullscreen()" title="Închide ecranul complet" aria-label="Închide ecranul complet"><i class="fa-solid fa-xmark"></i></button>
             </div>
-            <div id="quiz-scroll" class="space-y-6">
+            <div id="quiz-scroll" class="space-y-5">
             <div class="quiz-topbar bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
-                <div class="flex items-center space-x-3 w-full md:w-auto justify-between md:justify-start flex-wrap gap-2">
+                <div class="flex items-center space-x-2.5 w-full md:w-auto justify-between md:justify-start flex-wrap gap-2">
                     <button onclick="confirmExitQuiz()" class="text-slate-400 hover:text-red-400 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5">
                         <i class="fa-solid fa-xmark text-sm"></i> Părăsește
                     </button>
@@ -324,13 +373,13 @@
                     </button>
                     <div class="text-left">
                         <span id="quiz-subject-badge" class="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">TGD</span>
-                        <span id="quiz-sem-badge" class="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-slate-800 text-slate-300 ml-2">Sem 1</span>
+                        <span id="quiz-sem-badge" class="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-slate-800 text-slate-300 ml-1.5">Sem 1</span>
                     </div>
                 </div>
 
                 <div class="w-full md:max-w-md space-y-1.5">
                     <div class="flex justify-between text-xs text-slate-400 font-medium">
-                        <span>Progres Sesiune</span>
+                        <span id="quiz-progress-label">Progres Sesiune</span>
                         <span id="quiz-counter">Întrebarea 1 din 10</span>
                     </div>
                     <div class="w-full h-3 bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-800">
@@ -338,19 +387,45 @@
                     </div>
                 </div>
 
-                <div class="flex items-center gap-3 text-xs font-semibold">
-                    <div class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                        <i class="fa-solid fa-check"></i> <span id="quiz-score-correct">0</span> Corecte
+                <div class="flex items-center gap-2.5 text-xs font-semibold flex-wrap justify-end">
+                    <!-- Practice mode score pills -->
+                    <div id="quiz-practice-scores" class="flex items-center gap-2">
+                        <div class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                            <i class="fa-solid fa-check"></i> <span id="quiz-score-correct">0</span> Corecte
+                        </div>
+                        <div class="bg-red-500/10 border border-red-500/30 text-red-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                            <i class="fa-solid fa-xmark"></i> <span id="quiz-score-wrong">0</span> Greșite
+                        </div>
                     </div>
-                    <div class="bg-red-500/10 border border-red-500/30 text-red-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                        <i class="fa-solid fa-xmark"></i> <span id="quiz-score-wrong">0</span> Greșite
+                    <!-- Exam mode timer & answered counter -->
+                    <div id="quiz-exam-timer-wrap" class="hidden flex items-center gap-2">
+                        <div id="quiz-exam-timer" class="bg-amber-500/10 border border-amber-500/40 text-amber-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm">
+                            <i class="fa-solid fa-stopwatch"></i> <span id="quiz-exam-clock">00:00</span>
+                        </div>
+                        <div class="bg-slate-800 border border-slate-700 text-slate-300 px-2.5 py-1.5 rounded-xl">
+                            Răspunse: <span id="quiz-exam-answered" class="text-white font-bold">0/0</span>
+                        </div>
                     </div>
                     <div class="flex items-center gap-0.5 text-xs">
+                        <button type="button" id="btn-bookmark" onclick="toggleCurrentQuestionBookmark()" title="Marchează întrebarea (capcană / de revizuit)" aria-label="Marchează întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors text-slate-500 hover:text-amber-300"><i class="fa-regular fa-bookmark"></i></button>
                         <button type="button" id="btn-like" onclick="voteCurrentQuestion('LIKE')" title="Îmi place întrebarea" aria-label="Îmi place întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-up"></i><span id="like-count" class="text-[11px]">0</span></button>
                         <button type="button" id="btn-dislike" onclick="voteCurrentQuestion('DISLIKE')" title="Nu mi se pare bună întrebarea" aria-label="Nu mi se pare bună întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-down"></i><span id="dislike-count" class="text-[11px]">0</span></button>
                         <button type="button" id="btn-fs" onclick="enterQuizFullscreen()" title="Ecran complet" aria-label="Ecran complet" class="px-2 py-1 rounded-lg transition-colors text-slate-500 hover:text-slate-300"><i class="fa-solid fa-expand"></i></button>
                     </div>
                 </div>
+            </div>
+
+            <!-- Exam Question Navigator -->
+            <div id="quiz-exam-nav-wrap" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-lg space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span class="font-semibold text-slate-300"><i class="fa-solid fa-table-cells text-amber-400 mr-1"></i> Navigator Examen</span>
+                    <div class="flex items-center gap-3">
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500/40 border border-emerald-500"></span> Răspunsă</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-purple-500/40 border border-purple-400"></span> De verificat</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-slate-800 border border-slate-700"></span> Nerăspunsă</span>
+                    </div>
+                </div>
+                <div id="quiz-exam-nav" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1"></div>
             </div>
 
             <!-- Question Card -->
@@ -367,7 +442,7 @@
 
                 <div id="quiz-options-container" class="space-y-3 pt-2"></div>
 
-                <div id="quiz-explanation-box" class="hidden bg-slate-950 border border-amber-500/30 rounded-xl p-5 space-y-2 text-sm transition-all animate-fadeIn">
+                <div id="quiz-explanation-box" class="hidden bg-slate-950 border border-amber-500/30 rounded-xl p-5 space-y-2 text-sm transition-all">
                     <div class="flex items-center gap-2 text-amber-400 font-bold uppercase tracking-wider text-xs">
                         <i class="fa-solid fa-book-bookmark text-base"></i> Explicație Juridică
                     </div>
@@ -375,19 +450,41 @@
                 </div>
 
                 <div class="pt-4 flex flex-col sm:flex-row justify-between items-center gap-4 border-t border-slate-800/80">
-                    <span class="text-xs text-slate-500 hidden sm:inline-block">
-                        <i class="fa-regular fa-keyboard mr-1"></i> Apasă <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd> și <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd>
+                    <span id="quiz-shortcuts-hint" class="text-xs text-slate-500 hidden sm:inline-block">
+                        <i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd>
                     </span>
 
-                    <button id="btn-submit-answer" onclick="submitCurrentAnswer()" class="w-full sm:w-auto px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-amber-500/20 flex items-center justify-center gap-2">
-                        Validează Răspunsul <i class="fa-solid fa-arrow-right"></i>
-                    </button>
-                    <button id="btn-next-question" onclick="nextQuestion()" class="hidden w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-emerald-500/20 flex items-center justify-center gap-2">
-                        Următoarea Întrebare <i class="fa-solid fa-chevron-right"></i>
-                    </button>
+                    <!-- Practice Mode Controls -->
+                    <div id="quiz-practice-actions" class="flex flex-col sm:flex-row items-center gap-2.5 w-full sm:w-auto">
+                        <button id="btn-dont-know" type="button" onclick="skipAsDontKnow()" class="w-full sm:w-auto px-5 py-3.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 transition-all flex items-center justify-center gap-2 text-sm">
+                            <i class="fa-regular fa-eye"></i> Nu știu
+                        </button>
+                        <button id="btn-submit-answer" onclick="submitCurrentAnswer()" class="w-full sm:w-auto px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-amber-500/20 flex items-center justify-center gap-2">
+                            Validează Răspunsul <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                        <button id="btn-next-question" onclick="nextQuestion()" class="hidden w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-emerald-500/20 flex items-center justify-center gap-2">
+                            Următoarea Întrebare <i class="fa-solid fa-chevron-right"></i>
+                        </button>
+                    </div>
+
+                    <!-- Exam Mode Controls -->
+                    <div id="quiz-exam-actions" class="hidden flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
+                        <button id="btn-exam-prev" type="button" onclick="prevExamQuestion()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
+                            <i class="fa-solid fa-chevron-left"></i> Înapoi
+                        </button>
+                        <button id="btn-exam-flag" type="button" onclick="toggleExamFlag()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-purple-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5">
+                            <i class="fa-regular fa-flag"></i> <span>Verifică</span>
+                        </button>
+                        <button id="btn-exam-next" type="button" onclick="nextExamQuestion()" class="px-5 py-3 bg-slate-800 hover:bg-slate-700 text-white font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
+                            Înainte <i class="fa-solid fa-chevron-right"></i>
+                        </button>
+                        <button id="btn-exam-finish" type="button" onclick="finishExamConfirm()" class="px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg text-sm flex items-center gap-1.5">
+                            <i class="fa-solid fa-paper-plane"></i> Predă examenul
+                        </button>
+                    </div>
                 </div>
             </div>
-                    </div>
+            </div>
             </div>
         </section>
 
@@ -399,8 +496,9 @@
                 </div>
 
                 <div class="space-y-2">
-                    <h2 class="text-2xl sm:text-3xl font-bold text-white">Sesiune Finalizată!</h2>
-                    <p class="text-slate-400 text-sm">Felicitări! Iată centralizarea performanței tale juridice.</p>
+                    <h2 id="res-title" class="text-2xl sm:text-3xl font-bold text-white">Sesiune Finalizată!</h2>
+                    <p class="text-slate-400 text-sm">Iată centralizarea performanței tale juridice.</p>
+                    <div id="res-duration-badge" class="hidden inline-flex items-center gap-1.5 text-xs bg-slate-800 text-amber-300 border border-slate-700 px-3 py-1 rounded-full font-semibold"></div>
                 </div>
 
                 <div class="bg-slate-950 border border-slate-800 rounded-2xl p-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -421,11 +519,11 @@
                 <div id="res-feedback-text" class="text-slate-300 text-sm bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">--</div>
 
                 <div id="res-missed-wrap" class="hidden text-left space-y-3">
-                    <h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-circle-xmark text-red-400"></i> Întrebări greșite (<span id="res-missed-count">0</span>)</h3>
-                    <div id="res-missed-list" class="space-y-3 max-h-[50vh] overflow-y-auto pr-1"></div>
+                    <h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-circle-xmark text-red-400"></i> Întrebări greșite / nerăspunse (<span id="res-missed-count">0</span>)</h3>
+                    <div id="res-missed-list" class="space-y-3 max-h-[55vh] overflow-y-auto pr-1"></div>
                 </div>
 
-                <div class="flex flex-col sm:flex-row justify-center gap-4 pt-4">
+                <div class="flex flex-col sm:flex-row flex-wrap justify-center gap-3 pt-4">
                     <button id="btn-repeat-missed" onclick="repeatMissed()" class="hidden px-6 py-3 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-bold rounded-xl transition-all border border-red-500/30">
                         <i class="fa-solid fa-bullseye mr-1.5"></i> Repetă greșitele
                     </button>
@@ -449,30 +547,51 @@
                     <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
                         <i class="fa-solid fa-book-open text-amber-400"></i> Bază Sincronizată de Întrebări Grilă
                     </h2>
-                    <p class="text-xs text-slate-400 mt-1">Baza de întrebări comună. Puteți selecta și șterge întrebări în lot (necesită autentificare de administrator).</p>
+                    <p class="text-xs text-slate-400 mt-1">Caută, votează, marchează întrebări sau pornește direct un mini-quiz din rezultatele filtrate.</p>
                 </div>
                 <div class="flex flex-wrap gap-2 w-full md:w-auto">
-                    <button onclick="openQuestionModal(true)" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl shadow-lg transition-all text-sm flex items-center justify-center gap-2 w-full sm:w-auto">
+                    <button id="btn-practice-filtered" onclick="practiceFilteredBank()" disabled class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold px-4 py-2.5 rounded-xl shadow-lg transition-all text-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial">
+                        <i class="fa-solid fa-play"></i> Exersează filtrate (<span id="bank-filtered-count">0</span>)
+                    </button>
+                    <button onclick="openQuestionModal(true)" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-2.5 rounded-xl shadow-lg transition-all text-sm flex items-center justify-center gap-2 flex-1 sm:flex-initial">
                         <i class="fa-solid fa-lightbulb"></i> Propune Grilă
                     </button>
                 </div>
             </div>
 
             <!-- Filters Bar -->
-            <div class="bg-slate-900 border border-slate-800 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <input type="text" id="bank-search" oninput="renderQuestionsBank()" placeholder=" Caută în întrebări sau explicații..." class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-amber-500 outline-none">
+            <div class="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <input type="text" id="bank-search" oninput="renderQuestionsBank()" placeholder="Caută în întrebări, variante sau explicații..." class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-amber-500 outline-none">
 
-                <select id="bank-year-filter" onchange="refreshCategorySelects()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none"></select>
+                    <select id="bank-year-filter" onchange="refreshCategorySelects()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none"></select>
 
-                <select id="bank-sem-filter" onchange="refreshCategorySelects()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
-                    <option value="ALL">Toate Semestrele</option>
-                    <option value="1">Semestrul 1</option>
-                    <option value="2">Semestrul 2</option>
-                </select>
+                    <select id="bank-sem-filter" onchange="refreshCategorySelects()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
+                        <option value="ALL">Toate Semestrele</option>
+                        <option value="1">Semestrul 1</option>
+                        <option value="2">Semestrul 2</option>
+                    </select>
 
-                <select id="bank-subject-filter" onchange="renderQuestionsBank()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
-                    <option value="ALL">Toate Materiile</option>
-                </select>
+                    <select id="bank-subject-filter" onchange="renderQuestionsBank()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
+                        <option value="ALL">Toate Materiile</option>
+                    </select>
+                </div>
+
+                <!-- Maintenance Filters & Sort -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
+                    <select id="bank-maint-filter" onchange="renderQuestionsBank()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-xs sm:text-sm text-slate-200 focus:ring-2 focus:ring-amber-500 outline-none">
+                        <option value="ALL">Filtru întreținere: Toate întrebările</option>
+                        <option value="NO_EXPLANATION">Fără explicație juridică</option>
+                        <option value="HAS_DISLIKES">Cu dislike-uri (&gt; 0)</option>
+                        <option value="BOOKMARKED">Marcate de mine (capcane)</option>
+                    </select>
+                    <select id="bank-sort-filter" onchange="renderQuestionsBank()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-xs sm:text-sm text-slate-200 focus:ring-2 focus:ring-amber-500 outline-none">
+                        <option value="DEFAULT">Sortare: Ordinea din bază</option>
+                        <option value="MOST_DISLIKES">Cele mai multe dislike-uri primele</option>
+                        <option value="MOST_LIKES">Cele mai multe like-uri primele</option>
+                        <option value="NO_EXP_FIRST">Fără explicație primele</option>
+                    </select>
+                </div>
             </div>
 
             <!-- Bulk Selection Toolbar -->
@@ -498,7 +617,7 @@
             <div class="bg-slate-900 border border-slate-800 p-4 sm:p-6 rounded-2xl shadow-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div>
                     <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-                        <i class="fa-solid fa-lightbulb text-amber-400"></i> Propuneri în Așteptare & Voturi
+                        <i class="fa-solid fa-lightbulb text-amber-400"></i> Propuneri în Așteptare &amp; Voturi
                     </h2>
                     <p class="text-xs text-slate-400 mt-1">Aici apar întrebările și modificările propuse de colegi. Poți da Like sau Dislike (o singură dată).</p>
                 </div>
@@ -509,7 +628,7 @@
 
             <!-- Proposals Search Bar -->
             <div class="bg-slate-900 border border-slate-800 p-4 rounded-2xl">
-                <input type="text" id="proposals-search" oninput="renderProposalsList()" placeholder=" Caută în propuneri, explicații sau notițe..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-amber-500 outline-none">
+                <input type="text" id="proposals-search" oninput="renderProposalsList()" placeholder="Caută în propuneri, explicații sau notițe..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-amber-500 outline-none">
             </div>
 
             <div id="proposals-list-container" class="space-y-4"></div>
@@ -520,7 +639,7 @@
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
                 <div>
                     <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-                        <i class="fa-solid fa-file-export text-amber-400"></i> Import & Export JSON
+                        <i class="fa-solid fa-file-export text-amber-400"></i> Import &amp; Export JSON
                     </h2>
                     <p class="text-xs text-slate-400 mt-1">Salvează baza de date pe calculatorul tău sau importă grile noi din fișiere JSON externe.</p>
                 </div>
@@ -562,18 +681,271 @@
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
                 <div class="flex flex-col sm:flex-row justify-between gap-3">
                     <div>
-                        <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2"><i class="fa-solid fa-chart-column text-amber-400"></i> Statistici personale</h2>
-                        <p class="text-xs text-slate-400 mt-1">Se păstrează doar pe acest dispozitiv (în browser) și nu sunt trimise nicăieri.</p>
+                        <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2"><i class="fa-solid fa-chart-column text-amber-400"></i> Statistici &amp; Repetiție Spațiată</h2>
+                        <p id="stats-sync-note" class="text-xs text-slate-400 mt-1">Se păstrează doar pe acest dispozitiv. Conectează-te cu un nume și PIN ca să le ai pe orice dispozitiv.</p>
                     </div>
-                    <button onclick="resetStats()" class="self-start px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold border border-slate-700 transition-all"><i class="fa-solid fa-trash-can mr-1.5"></i> Resetează statisticile</button>
+                    <div class="flex items-center gap-2 self-start flex-wrap">
+                        <button id="stats-login-cta" onclick="openUserAuthModal('register')" class="px-3.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 rounded-xl text-xs font-semibold border border-amber-500/30 transition-all">
+                            <i class="fa-solid fa-cloud-arrow-up mr-1.5"></i> Sincronizează cu cont
+                        </button>
+                        <button onclick="openResetStatsModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold border border-slate-700 transition-all">
+                            <i class="fa-solid fa-trash-can mr-1.5"></i> Resetează statisticile
+                        </button>
+                    </div>
                 </div>
+
+                <!-- 24h Server Backup Restore Banner -->
+                <div id="stats-backup-banner" class="hidden bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div class="text-xs text-amber-200 space-y-0.5">
+                        <div class="font-bold text-amber-300 flex items-center gap-1.5"><i class="fa-solid fa-clock-rotate-left"></i> Backup temporar disponibil</div>
+                        <p id="stats-backup-text">Ai un backup al statisticilor șterse disponibil timp de 24 de ore.</p>
+                    </div>
+                    <button type="button" onclick="restoreMyStats()" class="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition-all shrink-0">
+                        <i class="fa-solid fa-rotate-left mr-1"></i> Restaurează statisticile
+                    </button>
+                </div>
+
                 <div id="stats-content" class="space-y-6"></div>
+            </div>
+        </section>
+
+        <!-- ================= TAB 8: PANOU ADMIN (ANALITICĂ & UTILIZATORI) ================= -->
+        <section id="tab-admin" class="hidden space-y-6">
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                    <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+                        <i class="fa-solid fa-chart-pie text-emerald-400"></i> Panou Administrator — Imagine de Ansamblu
+                    </h2>
+                    <p class="text-xs text-slate-400 mt-1">Statistici agregate despre utilizarea platformei, cererea pe materii, serii și suport conturi (fără detalii intruzive despre întrebările greșite ale colegilor).</p>
+                </div>
+                <button onclick="loadAdminAnalytics()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs sm:text-sm font-semibold border border-slate-700 transition-all flex items-center gap-2 shrink-0">
+                    <i class="fa-solid fa-rotate"></i> Actualizează datele
+                </button>
+            </div>
+            <div id="admin-analytics-content" class="space-y-6">
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-400 text-sm">
+                    Se încarcă datele de analitică...
+                </div>
             </div>
         </section>
 
     </main>
 
-    <!-- ================= MODAL: SECURE AUTH PROMPT ================= -->
+    <!-- ================= MODAL: USER LOGIN / REGISTER ================= -->
+    <div id="user-auth-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[70] flex items-center justify-center p-4 hidden overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl space-y-5 my-8">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-user-graduate text-amber-400"></i> Cont Progres Quiz
+                </h3>
+                <button type="button" onclick="closeUserAuthModal()" class="text-slate-400 hover:text-white p-2">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <!-- Tabs -->
+            <div class="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button type="button" id="uauth-tab-login" onclick="switchUserAuthTab('login')" class="py-2 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition-all">Conectare</button>
+                <button type="button" id="uauth-tab-register" onclick="switchUserAuthTab('register')" class="py-2 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all">Cont nou</button>
+            </div>
+
+            <!-- Login Form -->
+            <form id="user-login-form" onsubmit="submitUserLogin(event)" class="space-y-4">
+                <p class="text-xs text-slate-400">Intră cu numele de utilizator și PIN-ul din 4 cifre pentru a-ți sincroniza progresul.</p>
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Nume utilizator</label>
+                    <input type="text" id="ulogin-username" autocomplete="username" maxlength="40" placeholder="ex. Andrei / poreclă" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm" required>
+                </div>
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">PIN (4 cifre)</label>
+                    <input type="password" id="ulogin-pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-center tracking-[0.5em] font-mono text-base focus:ring-2 focus:ring-amber-500 outline-none" required>
+                </div>
+                <p class="text-[11px] text-slate-500">Ți-ai uitat PIN-ul? Administratorul îl poate reseta rapid pentru tine.</p>
+                <button type="submit" id="btn-ulogin-submit" class="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-sm transition-all">
+                    Conectare
+                </button>
+            </form>
+
+            <!-- Register Form -->
+            <form id="user-register-form" onsubmit="submitUserRegister(event)" class="hidden space-y-4">
+                <p class="text-xs text-slate-400">Alege orice nume/poreclă, seria ta și un PIN simplu din 4 cifre.</p>
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Nume utilizator *</label>
+                    <input type="text" id="ureg-username" maxlength="40" minlength="2" placeholder="Orice nume sau poreclă" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm" required>
+                </div>
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Seria *</label>
+                    <select id="ureg-series-select" onchange="toggleCustomSeriesInput('ureg')" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm" required>
+                        <option value="">Alege seria...</option>
+                        <option value="Seria 1">Seria 1</option>
+                        <option value="Seria 2">Seria 2</option>
+                        <option value="Seria 3">Seria 3</option>
+                        <option value="Seria 4">Seria 4</option>
+                        <option value="Seria 5">Seria 5</option>
+                        <option value="IFR / ID">IFR / ID</option>
+                        <option value="__OTHER__">Altă serie...</option>
+                    </select>
+                    <input type="text" id="ureg-series-custom" maxlength="40" placeholder="Scrie seria ta (ex. Seria A / Grupa 3)" class="hidden w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div class="space-y-1.5">
+                        <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">PIN (4 cifre) *</label>
+                        <input type="password" id="ureg-pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white text-center tracking-[0.4em] font-mono text-base focus:ring-2 focus:ring-amber-500 outline-none" required>
+                    </div>
+                    <div class="space-y-1.5">
+                        <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Repetă PIN *</label>
+                        <input type="password" id="ureg-pin2" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white text-center tracking-[0.4em] font-mono text-base focus:ring-2 focus:ring-amber-500 outline-none" required>
+                    </div>
+                </div>
+                <label id="ureg-import-local-wrap" class="hidden flex items-start gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3 cursor-pointer">
+                    <input type="checkbox" id="ureg-import-local" checked class="mt-0.5 w-4 h-4 rounded accent-amber-500">
+                    <span class="text-xs text-slate-300">Importă în contul nou statisticile și marcajele salvate deja pe acest dispozitiv.</span>
+                </label>
+                <button type="submit" id="btn-ureg-submit" class="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition-all">
+                    Creează cont și sincronizează
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: USER ACCOUNT SETTINGS ================= -->
+    <div id="user-account-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[70] flex items-center justify-center p-4 hidden overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl space-y-5 my-8">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-id-card text-emerald-400"></i> Contul meu
+                </h3>
+                <button type="button" onclick="closeUserAccountModal()" class="text-slate-400 hover:text-white p-2">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <div id="uacc-username" class="font-bold text-white truncate">--</div>
+                    <div id="uacc-series-badge" class="text-xs text-emerald-400">--</div>
+                </div>
+                <button type="button" onclick="logoutUser()" class="px-3.5 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 rounded-xl text-xs font-semibold transition-all shrink-0">
+                    <i class="fa-solid fa-right-from-bracket mr-1"></i> Deconectare
+                </button>
+            </div>
+
+            <form onsubmit="submitUserProfileUpdate(event)" class="space-y-4">
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Schimbă seria</label>
+                    <input type="text" id="uacc-series-input" maxlength="40" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm" required>
+                </div>
+                <div class="border-t border-slate-800 pt-3 space-y-3">
+                    <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Schimbă PIN-ul (opțional)</div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <input type="password" id="uacc-pin-current" inputmode="numeric" maxlength="4" placeholder="PIN actual" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-center font-mono text-sm focus:ring-2 focus:ring-amber-500 outline-none">
+                        <input type="password" id="uacc-pin-new" inputmode="numeric" maxlength="4" placeholder="PIN nou (4 cifre)" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-center font-mono text-sm focus:ring-2 focus:ring-amber-500 outline-none">
+                    </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeUserAccountModal()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold">Închide</button>
+                    <button type="submit" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-sm font-bold">Salvează</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: RESET STATS (USER) ================= -->
+    <div id="reset-stats-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[75] flex items-center justify-center p-4 hidden">
+        <div class="bg-slate-900 border border-red-500/40 rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl space-y-5">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-base sm:text-lg font-bold text-red-400 flex items-center gap-2">
+                    <i class="fa-solid fa-triangle-exclamation"></i> Resetare Statistici
+                </h3>
+                <button type="button" onclick="closeResetStatsModal()" class="text-slate-400 hover:text-white p-2">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <div class="space-y-3 text-xs sm:text-sm text-slate-300 leading-relaxed">
+                <p>Ești pe cale să ștergi toate statisticile, sesiunile, trecerile prin întrebări și programul de repetiție spațiată (SRS). Datele vor dispărea imediat și din statisticile platformei.</p>
+                <p class="text-xs text-slate-400">Marcajele tale personale (întrebările salvate cu <i class="fa-solid fa-bookmark text-amber-400"></i>) rămân intacte.</p>
+            </div>
+
+            <div class="space-y-3">
+                <label class="flex items-start gap-3 bg-red-950/30 border border-red-500/30 rounded-xl p-3 cursor-pointer">
+                    <input type="checkbox" id="reset-confirm-check" onchange="updateResetConfirmButton()" class="mt-0.5 w-4 h-4 rounded accent-red-500 shrink-0">
+                    <span class="text-xs text-slate-200 font-medium">Confirm că vreau să șterg toate statisticile și progresul meu (acestea vor dispărea și de la administrator).</span>
+                </label>
+
+                <label id="reset-backup-wrap" class="flex items-start gap-3 bg-slate-950 border border-slate-700 rounded-xl p-3 cursor-pointer">
+                    <input type="checkbox" id="reset-backup-check" checked class="mt-0.5 w-4 h-4 rounded accent-amber-500 shrink-0">
+                    <span class="text-xs text-slate-300">Păstrează un backup pe server timp de <strong class="text-amber-300">24 de ore</strong> (dacă te răzgândești, le poți restaura tu sau administratorul; după 24h se șterg definitiv).</span>
+                </label>
+                <p id="reset-guest-note" class="hidden text-[11px] text-amber-400/90">Nu ești conectat la un cont — backup-ul de 24h pe server este disponibil doar pentru utilizatorii conectați.</p>
+            </div>
+
+            <div class="flex justify-end gap-3 pt-2 border-t border-slate-800">
+                <button type="button" onclick="closeResetStatsModal()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold">Anulează</button>
+                <button type="button" id="btn-confirm-reset-stats" onclick="confirmResetStats()" disabled class="px-5 py-2.5 bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold transition-all">
+                    Șterge statisticile
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: ADMIN RESET USER PIN ================= -->
+    <div id="admin-reset-pin-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[75] flex items-center justify-center p-4 hidden">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-base font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-key text-amber-400"></i> Resetează PIN Utilizator
+                </h3>
+                <button type="button" onclick="closeAdminResetPinModal()" class="text-slate-400 hover:text-white p-2">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <input type="hidden" id="arp-user-id">
+            <p id="arp-user-label" class="text-sm text-slate-300">--</p>
+            <div class="space-y-2">
+                <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider">PIN nou (4 cifre)</label>
+                <div class="flex gap-2">
+                    <input type="text" id="arp-pin-input" inputmode="numeric" maxlength="4" placeholder="ex. 4829" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white text-center font-mono text-lg tracking-[0.4em] focus:ring-2 focus:ring-amber-500 outline-none">
+                    <button type="button" onclick="generateRandomAdminPin()" class="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-xl text-xs font-bold transition-all shrink-0">
+                        <i class="fa-solid fa-dice mr-1"></i> Aleatoriu
+                    </button>
+                </div>
+            </div>
+            <div id="arp-result-box" class="hidden bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <div class="text-xs text-emerald-200">PIN actualizat: <strong id="arp-result-pin" class="font-mono text-base text-emerald-300 ml-1">----</strong></div>
+                <button type="button" onclick="copyAdminGeneratedPin()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold rounded-lg text-xs">Copiază</button>
+            </div>
+            <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button type="button" onclick="closeAdminResetPinModal()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold">Închide</button>
+                <button type="button" onclick="submitAdminResetPin()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-sm font-bold">Salvează PIN-ul</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: ADMIN RESET USER STATS ================= -->
+    <div id="admin-reset-stats-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[75] flex items-center justify-center p-4 hidden">
+        <div class="bg-slate-900 border border-red-500/40 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-base font-bold text-red-400 flex items-center gap-2">
+                    <i class="fa-solid fa-rotate-left"></i> Resetează Statistici Utilizator
+                </h3>
+                <button type="button" onclick="closeAdminResetUserStatsModal()" class="text-slate-400 hover:text-white p-2">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+            <input type="hidden" id="arus-user-id">
+            <p id="arus-user-label" class="text-sm text-slate-300">--</p>
+            <label class="flex items-start gap-3 bg-slate-950 border border-slate-700 rounded-xl p-3 cursor-pointer">
+                <input type="checkbox" id="arus-backup-check" checked class="mt-0.5 w-4 h-4 rounded accent-amber-500 shrink-0">
+                <span class="text-xs text-slate-300">Păstrează backup 24 de ore pe server (poate fi restaurat de tine sau de utilizator în următoarele 24h).</span>
+            </label>
+            <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button type="button" onclick="closeAdminResetUserStatsModal()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-sm font-semibold">Anulează</button>
+                <button type="button" onclick="submitAdminResetUserStats()" class="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-sm font-bold">Resetează statisticile</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: SECURE AUTH PROMPT (ADMIN) ================= -->
     <div id="auth-prompt-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[70] flex items-center justify-center p-4 hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 sm:p-8 shadow-2xl space-y-5">
             <div class="flex justify-between items-center border-b border-slate-800 pb-3">
@@ -720,7 +1092,7 @@
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">Explicație Juridică & Referințe (Opțional)</label>
+                    <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">Explicație Juridică &amp; Referințe (Opțional)</label>
                     <textarea id="form-q-explanation" rows="2" placeholder="Ex: Art. 35 Cod Civil..." class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none"></textarea>
                 </div>
 

@@ -1,2133 +1,3108 @@
-// Quiz Drept — client (Cloudflare Pages + Neon).
-// Interfața și logica de quiz sunt cele originale; aici s-au înlocuit serviciul vechi de date și parolele din cod
-// cu API-ul /api/quiz și o sesiune de administrator (parola se schimbă din Setări, nu apare în cod).
-'use strict';
+// =========================================================================
+// 1. COMUNICARE CU SERVERUL (/api/quiz) — Cloudflare Pages + Neon
+// =========================================================================
+const QUIZ_API = '/api/quiz';
+let adminAuthPromise = null;
 
-const API_URL = '/api/quiz';
-// Butoanele din meniu au ACEEAȘI dimensiune activ/inactiv (bordura există mereu, doar culoarea ei se schimbă).
-const NAV_BASE = 'px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all';
-const NAV_IDLE = NAV_BASE + ' border-transparent text-slate-300 hover:text-white hover:bg-slate-800';
-const NAV_ACTIVE = NAV_BASE + ' bg-amber-500/10 text-amber-400 border-amber-500/30';
-const CACHE_KEY = 'quiz_cache_v1';
-const STATS_KEY = 'quiz_stats_v1';
-
-window.questionsBank = [];
-window.proposalsBank = [];
-window.selectedQuestionIds = new Set();
-window.isProposalModalMode = true;
-window.isAdmin = false;
-window.bankLimit = 50;
-window.lastBankKey = '';
-window.currentQuiz = { questions: [], currentIndex: 0, scoreCorrect: 0, scoreWrong: 0, userAnswers: {}, answered: false, log: [] };
-let lastQuizConfig = null;
-let lastLoadAt = 0;
-
-// ---------- API ----------
 async function api(action, payload = {}) {
-    let res;
-    try {
-        res = await fetch(API_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ action, ...payload })
-        });
-    } catch (e) {
-        const err = new Error('Nu mă pot conecta la server. Verifică conexiunea la internet.');
-        err.status = 0;
-        throw err;
-    }
-    const text = await res.text();
-    let data = {};
-    try { data = text ? JSON.parse(text) : {}; } catch (e) {
-        const err = new Error(`Răspuns neașteptat de la server (${res.status}).`);
-        err.status = res.status;
-        throw err;
-    }
+    const res = await fetch(QUIZ_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...payload }),
+    });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        const err = new Error(data.error || `Eroare de server (${res.status}).`);
+        const err = new Error(data.error || `Eroare HTTP ${res.status}`);
         err.status = res.status;
         throw err;
     }
     return data;
 }
 
-// ---------- autentificare administrator ----------
-let loginResolver = null;
+function defaultUserData() {
+    return {
+        v: 2,
+        stats: { v: 1, sessions: [], questions: {}, subjects: {} },
+        progress: { v: 1, counts: {}, passes: {}, inflight: [] },
+        bookmarks: [],
+    };
+}
 
-window.requireAdmin = function(message) {
-    if (window.isAdmin) return Promise.resolve(true);
-    return new Promise((resolve) => {
-        if (loginResolver) loginResolver(false);
-        loginResolver = resolve;
-        document.getElementById('auth-prompt-message').textContent = message || 'Această acțiune este protejată. Introduceți parola de administrator.';
-        document.getElementById('auth-password-input').value = '';
-        document.getElementById('auth-prompt-modal').classList.remove('hidden');
-        setTimeout(() => document.getElementById('auth-password-input')?.focus(), 50);
+window.questions = [];
+window.proposals = [];
+window.selectedQuestionIds = new Set();
+window.isAdmin = false;
+window.currentUser = null;
+window.userState = defaultUserData();
+window.quizMode = 'practice';
+window.adminAnalyticsData = null;
+
+window.SUBJECT_CATALOG = [];
+window.SUBJECT_LABELS = {};
+const DEFAULT_SUBJECT_CATALOG = [
+    { code: 'TGD', label: 'Teoria Generală a Dreptului (TGD)', year: 1, semester: '1' },
+    { code: 'CONST_1', label: 'Drept Constituțional și Instituții Politice I', year: 1, semester: '1' },
+    { code: 'ROMAN', label: 'Drept Roman', year: 1, semester: '1' },
+    { code: 'CIVIL_INTRO', label: 'Drept Civil. Introducere în Dreptul Civil', year: 1, semester: '1' },
+    { code: 'ISTORIE', label: 'Istoria Statului și Dreptului Românesc', year: 1, semester: '1' },
+    { code: 'CONST_2', label: 'Drept Constituțional și Instituții Politice II', year: 1, semester: '2' },
+    { code: 'CIVIL_PERS', label: 'Drept Civil. Persoanele', year: 1, semester: '2' },
+    { code: 'ORG_JUD', label: 'Organizarea Sistemului Judiciar', year: 1, semester: '2' },
+    { code: 'ECON', label: 'Economie Politică / Bazele Economiei', year: 1, semester: '2' }
+];
+const MAX_YEAR = 6;
+let settingsDraftCatalog = [];
+let settingsOriginalCodes = new Set();
+
+function normalizeSubjectCode(raw) {
+    return String(raw || '').trim().toUpperCase().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}._-]/gu, '').slice(0, 30);
+}
+
+function getAllYears() {
+    const years = new Set([1]);
+    window.SUBJECT_CATALOG.forEach(item => { const y = Number(item.year); if (y >= 1 && y <= MAX_YEAR) years.add(y); });
+    window.questions.forEach(q => { const y = Number(q.year); if (y >= 1 && y <= MAX_YEAR) years.add(y); });
+    return [...years].sort((a, b) => a - b);
+}
+
+function populateYearSelects() {
+    const years = getAllYears();
+    ['cfg-year', 'bank-year-filter'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const prev = el.value || 'ALL';
+        el.innerHTML = `<option value="ALL">Toți Anii</option>` + years.map(y => `<option value="${y}">Anul ${y}</option>`).join('');
+        el.value = [...el.options].some(o => o.value === prev) ? prev : 'ALL';
     });
-};
+    ['form-q-year', 'new-category-year'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const prev = el.value || '1';
+        el.innerHTML = Array.from({ length: MAX_YEAR }, (_, i) => `<option value="${i + 1}">Anul ${i + 1}</option>`).join('');
+        el.value = prev;
+    });
+}
 
-window.closeAuthPrompt = function() {
-    document.getElementById('auth-prompt-modal').classList.add('hidden');
-    if (loginResolver) { loginResolver(false); loginResolver = null; }
-};
+function applySubjectCatalog(items) {
+    const cleaned = [];
+    const seen = new Set();
+    (items || []).forEach(item => {
+        const code = normalizeSubjectCode(item?.code);
+        if (!code || seen.has(code)) return;
+        seen.add(code);
+        cleaned.push({
+            code,
+            label: String(item?.label || item?.name || code).trim() || code,
+            year: Math.min(MAX_YEAR, Math.max(1, Number(item?.year) || 1)),
+            semester: ['1', '2', 'ALL'].includes(String(item?.semester)) ? String(item.semester) : 'ALL',
+        });
+    });
+    window.SUBJECT_CATALOG = cleaned.length ? cleaned : DEFAULT_SUBJECT_CATALOG.map(x => ({ ...x }));
+    window.SUBJECT_LABELS = Object.fromEntries(window.SUBJECT_CATALOG.map(x => [x.code, x.label]));
+    populateYearSelects();
+    refreshCategorySelects();
+}
 
-window.submitAuthPrompt = async function(e) {
-    e.preventDefault();
-    const input = document.getElementById('auth-password-input');
-    try {
-        await api('signin', { password: input.value });
-    } catch (err) {
-        input.value = '';
-        input.focus();
-        showToast(err.message || 'Parolă incorectă!', 'error');
-        return;
-    }
-    window.isAdmin = true;
-    updateAdminUI();
-    document.getElementById('auth-prompt-modal').classList.add('hidden');
-    if (loginResolver) { const done = loginResolver; loginResolver = null; done(true); }
-    showToast('Autentificat ca administrator.', 'success');
-};
-
-window.signOutAdmin = async function() {
-    try { await api('signout'); } catch (e) { /* oricum ieșim local */ }
-    window.isAdmin = false;
-    updateAdminUI();
-    closeSettings();
-    showToast('Te-ai deconectat.', 'info');
-};
-
-window.adminButtonClick = async function() {
-    if (window.isAdmin) {
-        if (confirm('Te deconectezi din contul de administrator?')) await signOutAdmin();
-    } else {
-        await requireAdmin('Autentifică-te ca administrator pentru a edita baza de întrebări.');
-    }
-};
+function getFilteredCategories(year, semester) {
+    return window.SUBJECT_CATALOG.filter(item => {
+        const yearOk = year === 'ALL' || !year || String(item.year) === String(year);
+        const semOk = semester === 'ALL' || !semester || item.semester === 'ALL' || String(item.semester) === String(semester);
+        return yearOk && semOk;
+    });
+}
 
 function updateAdminUI() {
     const btn = document.getElementById('btn-admin');
     const label = document.getElementById('btn-admin-label');
-    if (!btn || !label) return;
-    label.textContent = window.isAdmin ? 'Admin ✓' : 'Admin';
-    btn.title = window.isAdmin ? 'Ești autentificat ca administrator (click pentru deconectare)' : 'Autentificare administrator';
-    btn.className = window.isAdmin
-        ? 'px-3 py-2 rounded-lg font-semibold text-sm hidden sm:flex items-center bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition-all'
-        : 'px-3 py-2 rounded-lg font-semibold text-sm hidden sm:flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all';
+    if (btn) {
+        btn.className = window.isAdmin
+            ? 'px-3 py-2 rounded-lg font-semibold text-sm hidden sm:flex items-center bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition-all'
+            : 'px-3 py-2 rounded-lg font-semibold text-sm hidden sm:flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all';
+        btn.title = window.isAdmin ? 'Conectat ca administrator (click pentru deconectare)' : 'Autentificare administrator';
+    }
+    if (label) label.textContent = window.isAdmin ? 'Admin ✓' : 'Admin';
+
+    const navAdmin = document.getElementById('nav-admin');
+    const mnavAdmin = document.getElementById('mnav-admin');
+    if (navAdmin) navAdmin.classList.toggle('hidden', !window.isAdmin);
+    if (mnavAdmin) mnavAdmin.classList.toggle('hidden', !window.isAdmin);
+
+    if (!window.isAdmin && !document.getElementById('tab-admin')?.classList.contains('hidden')) {
+        switchTab('quiz-setup');
+    }
 }
 
-// Rulează o acțiune de administrator: cere autentificarea dacă e nevoie și afișează erorile.
-async function adminCall(message, action, payload) {
-    if (!(await requireAdmin(message))) {
-        showToast('Autentificare necesară pentru această acțiune.', 'error');
-        return null;
+function updateUserUI() {
+    const btn = document.getElementById('btn-user');
+    const label = document.getElementById('btn-user-label');
+    const statsSyncNote = document.getElementById('stats-sync-note');
+    const statsLoginCta = document.getElementById('stats-login-cta');
+
+    if (window.currentUser) {
+        if (btn) {
+            btn.className = 'px-2.5 sm:px-3 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 transition-all max-w-[150px] sm:max-w-[210px]';
+            btn.title = `Conectat ca ${window.currentUser.username} (${window.currentUser.series})`;
+        }
+        if (label) label.textContent = `${window.currentUser.username} · ${window.currentUser.series}`;
+        if (statsSyncNote) statsSyncNote.textContent = `Sincronizat automat în contul „${window.currentUser.username}” (${window.currentUser.series}).`;
+        if (statsLoginCta) statsLoginCta.classList.add('hidden');
+    } else {
+        if (btn) {
+            btn.className = 'px-2.5 sm:px-3 py-2 rounded-lg font-semibold text-xs sm:text-sm flex items-center bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all max-w-[150px] sm:max-w-[210px]';
+            btn.title = 'Conectare / Creare cont simplu cu PIN pentru salvarea progresului';
+        }
+        if (label) label.textContent = 'Conectare';
+        if (statsSyncNote) statsSyncNote.textContent = 'Se păstrează doar pe acest dispozitiv. Conectează-te cu un nume și PIN ca să le ai pe orice dispozitiv.';
+        if (statsLoginCta) statsLoginCta.classList.remove('hidden');
     }
+    renderQuickStudyBar();
+}
+
+function applyServerUser(userObj) {
+    if (!userObj) {
+        window.currentUser = null;
+        window.userState = defaultUserData();
+    } else {
+        window.currentUser = {
+            id: userObj.id,
+            username: userObj.username,
+            series: userObj.series,
+            createdAt: userObj.createdAt,
+            lastActiveAt: userObj.lastActiveAt,
+            backupExpiresAt: userObj.backupExpiresAt || null,
+        };
+        const d = userObj.data || {};
+        window.userState = {
+            v: 2,
+            stats: {
+                v: 1,
+                sessions: Array.isArray(d.stats?.sessions) ? d.stats.sessions : [],
+                questions: d.stats?.questions && typeof d.stats.questions === 'object' ? d.stats.questions : {},
+                subjects: d.stats?.subjects && typeof d.stats.subjects === 'object' ? d.stats.subjects : {},
+            },
+            progress: {
+                v: 1,
+                counts: d.progress?.counts && typeof d.progress.counts === 'object' ? d.progress.counts : {},
+                passes: d.progress?.passes && typeof d.progress.passes === 'object' ? d.progress.passes : {},
+                inflight: Array.isArray(d.progress?.inflight) ? d.progress.inflight : [],
+            },
+            bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [],
+        };
+    }
+    updateUserUI();
+}
+
+async function fetchData() {
     try {
-        return await api(action, payload);
+        const data = await api('bootstrap');
+        window.questions = data.questions || [];
+        window.proposals = data.proposals || [];
+        window.isAdmin = !!data.isAdmin;
+        applyServerUser(data.user || null);
+        updateAdminUI();
+        applySubjectCatalog(data.subjects && data.subjects.length ? data.subjects : DEFAULT_SUBJECT_CATALOG);
+        updateStatus(true);
+        updateUIAfterDataLoad();
+    } catch (err) {
+        console.error('Eroare bootstrap:', err);
+        updateStatus(false);
+        showToast(err.message || 'Eroare la conectarea cu serverul.', 'error');
+    }
+}
+
+function updateUIAfterDataLoad() {
+    document.getElementById('total-q-badge').textContent = window.questions.length;
+    document.getElementById('total-p-badge').textContent = window.proposals.length;
+    renderCfgSubjects();
+    renderQuickStudyBar();
+
+    if (!document.getElementById('tab-questions-bank').classList.contains('hidden')) {
+        renderQuestionsBank();
+    }
+    if (!document.getElementById('tab-proposals').classList.contains('hidden')) {
+        renderProposalsList();
+    }
+    if (!document.getElementById('tab-stats').classList.contains('hidden')) {
+        renderStats();
+    }
+}
+
+function updateStatus(connected) {
+    const dot = document.getElementById('status-dot');
+    const txt = document.getElementById('status-text');
+    if (connected) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500 mr-2';
+        txt.textContent = 'Sincronizat';
+        txt.className = 'text-emerald-400 font-medium';
+    } else {
+        dot.className = 'w-2 h-2 rounded-full bg-red-500 mr-2';
+        txt.textContent = 'Deconectat';
+        txt.className = 'text-red-400';
+    }
+}
+
+// =========================================================================
+// 2. AUTENTIFICARE ADMIN
+// =========================================================================
+function requireAdminAuth(message = 'Această acțiune este protejată. Introdu parola de administrator.') {
+    if (window.isAdmin) return Promise.resolve(true);
+    return new Promise(resolve => {
+        adminAuthPromise = resolve;
+        document.getElementById('auth-prompt-message').textContent = message;
+        const input = document.getElementById('auth-password-input');
+        input.value = '';
+        document.getElementById('auth-prompt-modal').classList.remove('hidden');
+        setTimeout(() => input.focus(), 50);
+    });
+}
+
+window.closeAuthPrompt = function () {
+    document.getElementById('auth-prompt-modal').classList.add('hidden');
+    if (adminAuthPromise) {
+        const resolve = adminAuthPromise;
+        adminAuthPromise = null;
+        resolve(false);
+    }
+};
+
+window.submitAuthPrompt = async function (event) {
+    event.preventDefault();
+    const input = document.getElementById('auth-password-input');
+    const password = input.value;
+    if (!password) return;
+    try {
+        await api('signin', { password });
+        window.isAdmin = true;
+        updateAdminUI();
+        document.getElementById('auth-prompt-modal').classList.add('hidden');
+        showToast('Conectat ca administrator.', 'success');
+        if (adminAuthPromise) {
+            const resolve = adminAuthPromise;
+            adminAuthPromise = null;
+            resolve(true);
+        }
+    } catch (err) {
+        showToast(err.message || 'Parolă incorectă!', 'error');
+        input.value = '';
+        input.focus();
+    }
+};
+
+window.adminButtonClick = async function () {
+    if (window.isAdmin) {
+        if (confirm('Te deconectezi din modul administrator?')) await window.signOutAdmin();
+    } else {
+        await requireAdminAuth('Autentificare administrator (pentru editare, ștergere, aprobări, catalog și Panou Admin).');
+    }
+};
+
+window.signOutAdmin = async function () {
+    try { await api('signout'); } catch { }
+    window.isAdmin = false;
+    window.adminAnalyticsData = null;
+    updateAdminUI();
+    document.getElementById('settings-modal').classList.add('hidden');
+    showToast('Deconectat din modul administrator.', 'info');
+};
+
+window.changeAdminPassword = async function () {
+    const current = document.getElementById('pw-current').value;
+    const next = document.getElementById('pw-new').value;
+    const next2 = document.getElementById('pw-new2').value;
+    if (!current || !next) return showToast('Completează parola actuală și parola nouă.', 'error');
+    if (next.length < 8) return showToast('Parola nouă trebuie să aibă cel puțin 8 caractere.', 'error');
+    if (next !== next2) return showToast('Parolele noi nu coincid.', 'error');
+    try {
+        await api('changePassword', { current, next });
+        document.getElementById('pw-current').value = '';
+        document.getElementById('pw-new').value = '';
+        document.getElementById('pw-new2').value = '';
+        showToast('Parola de administrator a fost schimbată.', 'success');
+    } catch (err) {
+        showToast(err.message || 'Nu am putut schimba parola.', 'error');
+    }
+};
+
+async function runAdminAction(fn, authMessage) {
+    if (!await requireAdminAuth(authMessage)) return;
+    try {
+        await fn();
     } catch (err) {
         if (err.status === 401) {
             window.isAdmin = false;
             updateAdminUI();
-            showToast('Sesiunea a expirat. Autentifică-te din nou și reîncearcă.', 'warning');
-        } else {
-            showToast(err.message || 'Acțiunea nu a reușit.', 'error');
+            if (await requireAdminAuth('Sesiunea de administrator a expirat. Introdu parola din nou.')) {
+                try { await fn(); } catch (e) { showToast(e.message || 'Eroare.', 'error'); }
+            }
+            return;
         }
-        return null;
+        showToast(err.message || 'Eroare la execuție.', 'error');
     }
 }
 
-window.changeAdminPassword = async function() {
-    const current = document.getElementById('pw-current').value;
-    const next = document.getElementById('pw-new').value;
-    const again = document.getElementById('pw-new2').value;
-    if (!current || !next) { showToast('Completează parola actuală și parola nouă.', 'warning'); return; }
-    if (next.length < 8) { showToast('Parola nouă trebuie să aibă cel puțin 8 caractere.', 'warning'); return; }
-    if (next !== again) { showToast('Cele două parole noi nu coincid.', 'warning'); return; }
-    const res = await adminCall('', 'changePassword', { current, next });
-    if (!res) return;
-    ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
-    showToast('Parola a fost schimbată. Celelalte dispozitive vor trebui să se autentifice din nou.', 'success');
+// =========================================================================
+// 3. CONT UTILIZATOR (NUME + SERIE + PIN 4 CIFRE) & SINCRONIZARE CLOUD
+// =========================================================================
+let userSyncTimer = null;
+let userSyncDirty = false;
+
+function scheduleUserSync() {
+    if (!window.currentUser) return;
+    userSyncDirty = true;
+    clearTimeout(userSyncTimer);
+    userSyncTimer = setTimeout(() => { syncUserStateNow(); }, 900);
+}
+
+async function syncUserStateNow() {
+    if (!window.currentUser || !userSyncDirty) return;
+    clearTimeout(userSyncTimer);
+    userSyncTimer = null;
+    userSyncDirty = false;
+    try {
+        await api('saveUserState', { data: window.userState });
+    } catch (err) {
+        if (err.status === 401) {
+            applyServerUser(null);
+            showToast('Sesiunea contului tău a expirat (sau PIN-ul a fost resetat). Conectează-te din nou.', 'error');
+        } else {
+            userSyncDirty = true;
+        }
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && window.currentUser && userSyncDirty) {
+        userSyncDirty = false;
+        clearTimeout(userSyncTimer);
+        try {
+            fetch(QUIZ_API, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'saveUserState', data: window.userState }),
+                keepalive: true,
+            });
+        } catch { }
+    }
+});
+
+window.userButtonClick = function () {
+    if (window.currentUser) openUserAccountModal();
+    else openUserAuthModal('login');
 };
 
-// ---------- utilitare ----------
-function shuffleArray(list) {
-    const a = [...list];
-    for (let i = a.length - 1; i > 0; i--) {              // Fisher–Yates: amestecare uniformă
-        const j = Math.floor(Math.random() * (i + 1));
-        [a[i], a[j]] = [a[j], a[i]];
+window.openUserAuthModal = function (tab = 'login') {
+    switchUserAuthTab(tab);
+    const localStats = readLocalStats();
+    const localBookmarks = readLocalBookmarks();
+    const hasLocal = Object.keys(localStats.questions || {}).length > 0 || (localStats.sessions || []).length > 0 || localBookmarks.size > 0;
+    const wrap = document.getElementById('ureg-import-local-wrap');
+    if (wrap) wrap.classList.toggle('hidden', !hasLocal);
+    document.getElementById('user-auth-modal').classList.remove('hidden');
+    setTimeout(() => {
+        const el = document.getElementById(tab === 'register' ? 'ureg-username' : 'ulogin-username');
+        if (el) el.focus();
+    }, 50);
+};
+
+window.closeUserAuthModal = function () {
+    document.getElementById('user-auth-modal').classList.add('hidden');
+};
+
+window.switchUserAuthTab = function (tab) {
+    const isReg = tab === 'register';
+    document.getElementById('user-login-form').classList.toggle('hidden', isReg);
+    document.getElementById('user-register-form').classList.toggle('hidden', !isReg);
+    document.getElementById('uauth-tab-login').className = isReg
+        ? 'py-2 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all'
+        : 'py-2 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition-all';
+    document.getElementById('uauth-tab-register').className = isReg
+        ? 'py-2 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950 transition-all'
+        : 'py-2 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all';
+};
+
+window.toggleCustomSeriesInput = function (prefix) {
+    const sel = document.getElementById(`${prefix}-series-select`);
+    const inp = document.getElementById(`${prefix}-series-custom`);
+    if (!sel || !inp) return;
+    const isOther = sel.value === '__OTHER__';
+    inp.classList.toggle('hidden', !isOther);
+    inp.required = isOther;
+    if (isOther) setTimeout(() => inp.focus(), 30);
+};
+
+window.submitUserLogin = async function (event) {
+    event.preventDefault();
+    const username = document.getElementById('ulogin-username').value.trim();
+    const pin = document.getElementById('ulogin-pin').value.trim();
+    if (!/^\d{4}$/.test(pin)) return showToast('PIN-ul trebuie să conțină exact 4 cifre.', 'error');
+    const btn = document.getElementById('btn-ulogin-submit');
+    btn.disabled = true;
+    try {
+        const res = await api('userLogin', { username, pin });
+        applyServerUser(res.user);
+        document.getElementById('ulogin-pin').value = '';
+        closeUserAuthModal();
+        showToast(`Bine ai revenit, ${res.user.username}!`, 'success');
+        updateUIAfterDataLoad();
+    } catch (err) {
+        showToast(err.message || 'Nume sau PIN incorect.', 'error');
+        document.getElementById('ulogin-pin').value = '';
+        document.getElementById('ulogin-pin').focus();
+    } finally {
+        btn.disabled = false;
     }
-    return a;
+};
+
+window.submitUserRegister = async function (event) {
+    event.preventDefault();
+    const username = document.getElementById('ureg-username').value.trim();
+    const selVal = document.getElementById('ureg-series-select').value;
+    const series = selVal === '__OTHER__' ? document.getElementById('ureg-series-custom').value.trim() : selVal;
+    const pin = document.getElementById('ureg-pin').value.trim();
+    const pin2 = document.getElementById('ureg-pin2').value.trim();
+
+    if (username.length < 2) return showToast('Numele trebuie să aibă cel puțin 2 caractere.', 'error');
+    if (!series) return showToast('Selectează sau scrie seria din care faci parte.', 'error');
+    if (!/^\d{4}$/.test(pin)) return showToast('PIN-ul trebuie să conțină exact 4 cifre (0-9).', 'error');
+    if (pin !== pin2) return showToast('PIN-urile introduse nu coincid.', 'error');
+
+    const importLocal = document.getElementById('ureg-import-local')?.checked && !document.getElementById('ureg-import-local-wrap')?.classList.contains('hidden');
+    let initialData = undefined;
+    if (importLocal) {
+        initialData = {
+            v: 2,
+            stats: readLocalStats(),
+            progress: readLocalProgress(),
+            bookmarks: [...readLocalBookmarks()],
+        };
+    }
+
+    const btn = document.getElementById('btn-ureg-submit');
+    btn.disabled = true;
+    try {
+        const res = await api('userRegister', { username, series, pin, initialData });
+        if (importLocal) {
+            try {
+                localStorage.removeItem(STATS_KEY);
+                localStorage.removeItem(PROGRESS_KEY);
+                localStorage.removeItem(BOOKMARKS_KEY);
+            } catch { }
+        }
+        applyServerUser(res.user);
+        document.getElementById('ureg-pin').value = '';
+        document.getElementById('ureg-pin2').value = '';
+        closeUserAuthModal();
+        showToast(`Cont creat pentru ${res.user.username} (${res.user.series})!`, 'success');
+        updateUIAfterDataLoad();
+    } catch (err) {
+        showToast(err.message || 'Nu am putut crea contul.', 'error');
+    } finally {
+        btn.disabled = false;
+    }
+};
+
+window.openUserAccountModal = function () {
+    if (!window.currentUser) return openUserAuthModal('login');
+    document.getElementById('uacc-username').textContent = window.currentUser.username;
+    document.getElementById('uacc-series-badge').textContent = window.currentUser.series;
+    document.getElementById('uacc-series-input').value = window.currentUser.series;
+    document.getElementById('uacc-pin-current').value = '';
+    document.getElementById('uacc-pin-new').value = '';
+    document.getElementById('user-account-modal').classList.remove('hidden');
+};
+
+window.closeUserAccountModal = function () {
+    document.getElementById('user-account-modal').classList.add('hidden');
+};
+
+window.submitUserProfileUpdate = async function (event) {
+    event.preventDefault();
+    const series = document.getElementById('uacc-series-input').value.trim();
+    const currentPin = document.getElementById('uacc-pin-current').value.trim();
+    const newPin = document.getElementById('uacc-pin-new').value.trim();
+    if (!series) return showToast('Seria nu poate fi goală.', 'error');
+    if (newPin && (!/^\d{4}$/.test(newPin) || !/^\d{4}$/.test(currentPin))) {
+        return showToast('Pentru schimbarea PIN-ului, completează atât PIN-ul actual cât și PIN-ul nou (câte 4 cifre).', 'error');
+    }
+    try {
+        const res = await api('userUpdateProfile', { series, currentPin: newPin ? currentPin : undefined, newPin: newPin || undefined });
+        applyServerUser(res.user);
+        closeUserAccountModal();
+        showToast(newPin ? 'Seria și PIN-ul au fost actualizate.' : 'Profil actualizat.', 'success');
+    } catch (err) {
+        showToast(err.message || 'Nu am putut salva modificările.', 'error');
+    }
+};
+
+window.logoutUser = async function () {
+    await syncUserStateNow();
+    try { await api('userLogout'); } catch { }
+    applyServerUser(null);
+    closeUserAccountModal();
+    showToast('Te-ai deconectat din cont.', 'info');
+    updateUIAfterDataLoad();
+};
+
+// =========================================================================
+// 4. NAVIGARE TAB-URI & NOTIFICĂRI
+// =========================================================================
+window.switchTab = function (tabName) {
+    if (tabName === 'admin' && !window.isAdmin) {
+        return showToast('Panoul Admin este disponibil doar pentru administratorul conectat.', 'error');
+    }
+    if (tabName !== 'quiz-active') {
+        exitQuizFullscreen();
+        stopExamTimer();
+    }
+    const tabs = ['quiz-setup', 'quiz-active', 'quiz-results', 'questions-bank', 'proposals', 'backup', 'stats', 'admin'];
+    tabs.forEach(t => {
+        const el = document.getElementById(`tab-${t}`);
+        if (el) el.classList.add('hidden');
+
+        const navEl = document.getElementById(`nav-${t}`);
+        if (navEl) {
+            navEl.className = navEl.id === 'nav-admin'
+                ? `${window.isAdmin ? '' : 'hidden '}px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all border-transparent text-emerald-300 hover:text-white hover:bg-slate-800`
+                : 'px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all border-transparent text-slate-300 hover:text-white hover:bg-slate-800';
+        }
+        const mnavEl = document.getElementById(`mnav-${t}`);
+        if (mnavEl) {
+            mnavEl.className = mnavEl.id === 'mnav-admin'
+                ? `${window.isAdmin ? '' : 'hidden '}flex-auto py-2 text-center text-emerald-400 font-medium border-b-2 border-transparent truncate px-0.5`
+                : 'flex-auto py-2 text-center text-slate-400 font-medium border-b-2 border-transparent truncate px-0.5';
+        }
+    });
+
+    const activeTab = document.getElementById(`tab-${tabName}`);
+    if (activeTab) activeTab.classList.remove('hidden');
+
+    const activeNav = document.getElementById(`nav-${tabName}`);
+    if (activeNav) {
+        activeNav.className = tabName === 'admin'
+            ? 'px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+            : 'px-2.5 lg:px-3 py-1.5 rounded-lg text-sm font-medium border whitespace-nowrap transition-all bg-amber-500/10 text-amber-400 border-amber-500/30';
+    }
+    const activeMnav = document.getElementById(`mnav-${tabName}`);
+    if (activeMnav) {
+        activeMnav.className = tabName === 'admin'
+            ? 'flex-auto py-2 text-center text-emerald-300 font-medium border-b-2 border-emerald-400 truncate px-0.5'
+            : 'flex-auto py-2 text-center text-amber-400 font-medium border-b-2 border-amber-400 truncate px-0.5';
+    }
+
+    if (tabName === 'quiz-setup') { renderCfgSubjects(); renderQuickStudyBar(); }
+    if (tabName === 'questions-bank') renderQuestionsBank();
+    if (tabName === 'proposals') renderProposalsList();
+    if (tabName === 'stats') renderStats();
+    if (tabName === 'admin') loadAdminAnalytics();
+};
+
+function showToast(msg, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    let bg = 'bg-slate-800 border-slate-700 text-white';
+    let icon = 'fa-circle-info text-blue-400';
+
+    if (type === 'success') {
+        bg = 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100';
+        icon = 'fa-circle-check text-emerald-400';
+    } else if (type === 'error') {
+        bg = 'bg-red-950/95 border-red-500/50 text-red-100';
+        icon = 'fa-triangle-exclamation text-red-400';
+    }
+
+    toast.className = `flex items-center gap-3 px-4 py-3 rounded-xl border shadow-2xl text-xs sm:text-sm font-medium backdrop-blur-md transition-all transform translate-x-10 opacity-0 ${bg}`;
+    toast.innerHTML = `<i class="fa-solid ${icon} text-lg shrink-0"></i> <span class="leading-tight">${escapeHtml(msg)}</span>`;
+    container.appendChild(toast);
+
+    setTimeout(() => { toast.classList.remove('translate-x-10', 'opacity-0'); }, 10);
+    setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-x-10');
+        setTimeout(() => toast.remove(), 300);
+    }, 4000);
 }
 
+// =========================================================================
+// 5. SETĂRI ȘI CATEGORII
+// =========================================================================
+function refreshCategorySelects() {
+    renderCfgSubjects();
 
-        const YEAR_OPTIONS = [1, 2, 3, 4, 5, 6];
-        const DEFAULT_SUBJECT_CATEGORIES = [
-            { code: "TGD",  label: "Teoria generală a dreptului", year: 1, semester: "ALL" },
-            { code: "DCP",  label: "D. constituțional", year: 1, semester: "ALL" },
-            { code: "IDC",  label: "D.C. introducere", year: 1, semester: "ALL" },
-            { code: "DC",   label: "D.C. Persoanele", year: 1, semester: "ALL" },
-            { code: "ISDR", label: "Istoria dreptului românesc", year: 1, semester: "ALL" }
-        ];
+    const bankYear = document.getElementById('bank-year-filter')?.value || 'ALL';
+    const bankSem = document.getElementById('bank-sem-filter')?.value || 'ALL';
+    const bankSelect = document.getElementById('bank-subject-filter');
+    if (bankSelect) {
+        const prev = bankSelect.value || 'ALL';
+        const filtered = getFilteredCategories(bankYear, bankSem);
+        bankSelect.innerHTML = `<option value="ALL">Toate Materiile</option>` + filtered.map(c => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.label)} (${escapeHtml(c.code)})</option>`).join('');
+        bankSelect.value = [...bankSelect.options].some(o => o.value === prev) ? prev : 'ALL';
+    }
 
-        function normalizeCategoryConfig(config) {
-            const result = [];
-            const items = Array.isArray(config) ? config : (config && typeof config === 'object' ? Object.entries(config).map(([code, value]) => ({ code, ...(value || {}) })) : []);
-            items.forEach(item => {
-                if (!item || !item.code) return;
-                const code = String(item.code).trim().toUpperCase().replace(/\s+/g, '_');
-                if (!code) return;
-                result.push({ code, label: String(item.label || item.name || code).trim(), year: Math.max(1, parseInt(item.year, 10) || 1), semester: ["1", "2", "ALL"].includes(String(item.semester)) ? String(item.semester) : "ALL" });
-            });
-            const seen = new Set();
-            return result.filter(item => { if (!item.code || seen.has(item.code)) return false; seen.add(item.code); return true; });
-        }
+    const formYear = document.getElementById('form-q-year')?.value || '1';
+    const formSem = document.getElementById('form-q-sem')?.value || '1';
+    const formSelect = document.getElementById('form-q-subject');
+    if (formSelect) {
+        const prev = formSelect.value;
+        let filtered = getFilteredCategories(formYear, formSem);
+        if (!filtered.length) filtered = window.SUBJECT_CATALOG;
+        formSelect.innerHTML = filtered.map(c => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.label)} (${escapeHtml(c.code)})</option>`).join('');
+        formSelect.value = [...formSelect.options].some(o => o.value === prev) ? prev : (filtered[0]?.code || '');
+    }
 
-        function getDefaultCategories() {
-            return DEFAULT_SUBJECT_CATEGORIES.map(item => ({ ...item }));
-        }
+    if (!document.getElementById('tab-questions-bank').classList.contains('hidden')) {
+        renderQuestionsBank();
+    }
+}
 
-        function serializeCategoryConfig(categories) {
-            return categories.reduce((acc, item) => {
-                acc[item.code] = { label: item.label, year: item.year, semester: item.semester };
-                return acc;
-            }, {});
-        }
+window.refreshCategorySelects = refreshCategorySelects;
 
-        window.subjectCategories = getDefaultCategories();
+// =========================================================================
+// 5b. CONFIGURARE SESIUNE (MOD EXERSARE / EXAMEN + MATERII)
+// =========================================================================
+const CFG_PREFS_KEY = 'quiz_cfg_prefs_v1';
+let cfgSelectedSubjects = null; // Set de coduri; null = toate
 
-        function syncSubjectConfigMap() {
-            window.subjectConfig = window.subjectCategories.reduce((acc, item) => {
-                acc[item.code] = item.label;
-                return acc;
-            }, {});
-        }
-        syncSubjectConfigMap();
+function loadCfgPrefs() {
+    try { return JSON.parse(localStorage.getItem(CFG_PREFS_KEY)) || {}; } catch { return {}; }
+}
 
-        function getSubjectLabel(subjectCode) {
-            return window.subjectConfig?.[subjectCode] || subjectCode || "DREPT";
-        }
+window.saveCfgPrefs = function () {
+    try {
+        localStorage.setItem(CFG_PREFS_KEY, JSON.stringify({
+            subjects: cfgSelectedSubjects ? [...cfgSelectedSubjects] : null,
+            count: document.getElementById('cfg-count')?.value || 'ALL',
+            shuffleQuestions: document.getElementById('cfg-shuffle-questions')?.checked ?? true,
+            shuffleOptions: document.getElementById('cfg-shuffle-options')?.checked ?? true,
+            hideMulti: document.getElementById('cfg-hide-multi')?.checked ?? false,
+            mode: window.quizMode,
+            examTime: document.getElementById('cfg-exam-time')?.value || 'per_90',
+        }));
+    } catch { }
+};
 
-        function getCategory(subjectCode) {
-            return window.subjectCategories.find(item => item.code === subjectCode) || null;
-        }
+window.setQuizMode = function (mode) {
+    window.quizMode = mode === 'exam' ? 'exam' : 'practice';
+    const isExam = window.quizMode === 'exam';
+    const btnP = document.getElementById('mode-btn-practice');
+    const btnE = document.getElementById('mode-btn-exam');
+    if (btnP) btnP.className = isExam
+        ? 'text-left p-4 rounded-xl border border-slate-700 bg-slate-950 hover:border-amber-500/50 transition-all'
+        : 'text-left p-4 rounded-xl border-2 border-amber-500 bg-amber-500/10 transition-all';
+    if (btnE) btnE.className = isExam
+        ? 'text-left p-4 rounded-xl border-2 border-amber-500 bg-amber-500/10 transition-all'
+        : 'text-left p-4 rounded-xl border border-slate-700 bg-slate-950 hover:border-amber-500/50 transition-all';
+    document.getElementById('cfg-exam-options')?.classList.toggle('hidden', !isExam);
+    const lbl = document.getElementById('btn-start-quiz-label');
+    if (lbl) lbl.textContent = isExam ? 'Începe Simularea de Examen' : 'Începe Sesiunea de Exersare';
+    saveCfgPrefs();
+};
 
-        function buildYearOptions(select, selectedValue, includeAll = false) {
-            if (!select) return;
-            const selected = String(selectedValue ?? (includeAll ? "ALL" : 1));
-            const all = includeAll ? '<option value="ALL">Toți anii</option>' : '';
-            select.innerHTML = all + YEAR_OPTIONS.map(year => `<option value="${year}">Anul ${year}</option>`).join('');
-            select.value = [...select.options].some(o => o.value === selected) ? selected : (includeAll ? 'ALL' : '1');
-        }
+function applySavedCfgPrefs() {
+    const p = loadCfgPrefs();
+    if (Array.isArray(p.subjects)) cfgSelectedSubjects = new Set(p.subjects);
+    const c = document.getElementById('cfg-count');
+    if (c && p.count && [...c.options].some(o => o.value === p.count)) c.value = p.count;
+    const sq = document.getElementById('cfg-shuffle-questions');
+    if (sq && typeof p.shuffleQuestions === 'boolean') sq.checked = p.shuffleQuestions;
+    const so = document.getElementById('cfg-shuffle-options');
+    if (so && typeof p.shuffleOptions === 'boolean') so.checked = p.shuffleOptions;
+    const hm = document.getElementById('cfg-hide-multi');
+    if (hm && typeof p.hideMulti === 'boolean') hm.checked = p.hideMulti;
+    const et = document.getElementById('cfg-exam-time');
+    if (et && p.examTime && [...et.options].some(o => o.value === p.examTime)) et.value = p.examTime;
+    setQuizMode(p.mode === 'exam' ? 'exam' : 'practice');
+}
 
-        function categoryMatchesFilters(category, year, semester) {
-            if (!category) return false;
-            const yearMatches = year === 'ALL' || String(category.year) === String(year);
-            const semesterMatches = semester === 'ALL' || String(category.semester) === 'ALL' || String(category.semester) === String(semester);
-            return yearMatches && semesterMatches;
-        }
+function getCfgAvailableQuestions(year, sem, subjects) {
+    return window.questions.filter(q => {
+        if (year !== 'ALL' && Number(q.year || 1) !== Number(year)) return false;
+        if (sem !== 'ALL' && Number(q.semester) !== Number(sem)) return false;
+        if (subjects && !subjects.has(q.subject)) return false;
+        return true;
+    });
+}
 
-        function renderCategoryOptions(select, includeAll, year, semester, preferredValue) {
-            if (!select) return;
-            const previous = preferredValue ?? select.value;
-            const available = window.subjectCategories.filter(category => categoryMatchesFilters(category, year, semester));
-            const allOption = includeAll ? `<option value="ALL">${select.id === 'bank-subject-filter' ? 'Toate Materiile' : 'Toate Materiile (Mixat)'}</option>` : '';
-            select.innerHTML = allOption + available.map(category => `<option value="${escapeHtml(category.code)}">${escapeHtml(category.code)} - ${escapeHtml(category.label)}</option>`).join('');
+function renderCfgSubjects() {
+    const list = document.getElementById('cfg-subject-list');
+    if (!list) return;
+    const year = document.getElementById('cfg-year')?.value || 'ALL';
+    const sem = document.getElementById('cfg-semester')?.value || 'ALL';
+    const cats = getFilteredCategories(year, sem);
+    const counts = {};
+    getCfgAvailableQuestions(year, sem, null).forEach(q => { counts[q.subject] = (counts[q.subject] || 0) + 1; });
 
-            if ([...select.options].some(o => o.value === previous)) {
-                select.value = previous;
-            } else if (includeAll) {
-                select.value = 'ALL';
-            } else if (available.length) {
-                select.value = available[0].code;
-            } else {
-                select.value = '';
-            }
-        }
+    if (cfgSelectedSubjects === null && cats.length) cfgSelectedSubjects = new Set(cats.map(c => c.code));
 
-        // ---------- alegerea materiilor pentru sesiune (bife + câte întrebări din fiecare) ----------
-        const CFG_PREFS_KEY = 'quiz_cfg_v1';
-        const CFG_ON = 'bg-amber-500/10 border-amber-500';
-        const CFG_OFF = 'bg-slate-950 border-slate-700 hover:border-amber-500/50';
-        const COUNT_STEPS = [5, 10, 15, 20, 25, 50, 100];
-        window.cfgSelectedSubjects = new Set();     // în ordinea în care au fost bifate
-        window.cfgChoices = {};                     // cod -> 'all' | număr; lipsă = automat (împărțit egal)
-        try {
-            const prefs = JSON.parse(localStorage.getItem(CFG_PREFS_KEY) || 'null');
-            if (prefs && Array.isArray(prefs.subjects)) window.cfgSelectedSubjects = new Set(prefs.subjects.filter(c => typeof c === 'string'));
-            if (prefs && prefs.choices && typeof prefs.choices === 'object') {
-                for (const [code, v] of Object.entries(prefs.choices)) {
-                    if (v === 'all' || (Number.isInteger(v) && v > 0)) window.cfgChoices[code] = v;
-                }
-            }
-        } catch (e) { /* preferințe necitibile: pornim fără materii bifate */ }
+    if (!cats.length) {
+        list.innerHTML = `<div class="sm:col-span-2 text-xs text-slate-500 bg-slate-950/60 border border-slate-800 rounded-xl p-4 text-center">Nu există materii pentru anul / semestrul selectat.</div>`;
+        updateCfgSummary();
+        return;
+    }
 
-        window.saveCfgPrefs = function() {
-            try {
-                localStorage.setItem(CFG_PREFS_KEY, JSON.stringify({
-                    subjects: [...window.cfgSelectedSubjects],
-                    choices: window.cfgChoices,
-                    count: document.getElementById('cfg-count')?.value || 'ALL'
-                }));
-            } catch (e) { /* memorie plină: nu e grav */ }
-        };
+    const prog = loadProgress();
+    list.innerHTML = cats.map(c => {
+        const checked = cfgSelectedSubjects.has(c.code);
+        const n = counts[c.code] || 0;
+        const p = subjectProgressInfo(c.code, year, sem, prog);
+        const progTxt = n
+            ? (p.done ? `${p.done}/${n}` : `${n}`) + (p.passes ? ` · ${p.passes}×` : '')
+            : '0';
+        const progTitle = n ? `${p.done} din ${n} văzute în trecerea curentă` + (p.passes ? ` · trecut complet de ${p.passes} ${p.passes === 1 ? 'dată' : 'ori'}` : '') : '';
+        return `<label class="flex items-center justify-between gap-2 bg-slate-950 border ${checked ? 'border-amber-500/40' : 'border-slate-800'} hover:border-amber-500/40 rounded-xl px-3.5 py-2.5 cursor-pointer transition-colors ${n === 0 ? 'opacity-50' : ''}">
+            <span class="flex items-center gap-2.5 min-w-0">
+                <input type="checkbox" data-subject-code="${escapeHtml(c.code)}" ${checked ? 'checked' : ''} onchange="toggleCfgSubject(this.dataset.subjectCode, this.checked)" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
+                <span class="text-xs sm:text-sm text-slate-200 truncate" title="${escapeHtml(c.label)}">${escapeHtml(c.label)}</span>
+            </span>
+            <span title="${escapeHtml(progTitle)}" class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${p.done ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-400'}">${progTxt}</span>
+        </label>`;
+    }).join('');
+    updateCfgSummary();
+}
 
-        function restoreCfgCount() {
-            try {
-                const prefs = JSON.parse(localStorage.getItem(CFG_PREFS_KEY) || 'null');
-                const select = document.getElementById('cfg-count');
-                if (prefs?.count && select && [...select.options].some(o => o.value === String(prefs.count))) select.value = String(prefs.count);
-            } catch (e) { /* ignorat */ }
-        }
+window.toggleCfgSubject = function (code, checked) {
+    if (!cfgSelectedSubjects) cfgSelectedSubjects = new Set();
+    if (checked) cfgSelectedSubjects.add(code); else cfgSelectedSubjects.delete(code);
+    saveCfgPrefs();
+    renderCfgSubjects();
+};
 
-        function cfgFilters() {
-            return { year: document.getElementById('cfg-year')?.value || '1', semester: document.getElementById('cfg-semester')?.value || 'ALL' };
-        }
-        function visibleCfgCategories() {
-            const { year, semester } = cfgFilters();
-            return window.subjectCategories.filter(category => categoryMatchesFilters(category, year, semester));
-        }
-        // câte întrebări distincte are materia pentru anul/semestrul ales
-        function questionsAvailable(code) {
-            return poolFor({ ...cfgFilters(), subjects: [code] }).length;
-        }
-        // materiile bifate, în ordinea bifării (contează la împărțirea restului)
-        function selectedCfgSubjects() {
-            const visible = new Set(visibleCfgCategories().map(c => c.code));
-            return [...window.cfgSelectedSubjects].filter(code => visible.has(code) && questionsAvailable(code) > 0);
-        }
-        function cfgPlan() {
-            const codes = selectedCfgSubjects();
-            const available = Object.fromEntries(codes.map(code => [code, questionsAvailable(code)]));
-            const countValue = document.getElementById('cfg-count')?.value || 'ALL';
-            const total = countValue === 'ALL' ? 0 : parseInt(countValue, 10);
-            return { codes, available, total, plan: planAllocation(codes, available, window.cfgChoices, total) };
-        }
+window.setAllCfgSubjects = function (checked) {
+    const year = document.getElementById('cfg-year')?.value || 'ALL';
+    const sem = document.getElementById('cfg-semester')?.value || 'ALL';
+    if (!cfgSelectedSubjects) cfgSelectedSubjects = new Set();
+    getFilteredCategories(year, sem).forEach(c => {
+        if (checked) cfgSelectedSubjects.add(c.code); else cfgSelectedSubjects.delete(c.code);
+    });
+    saveCfgPrefs();
+    renderCfgSubjects();
+};
 
-        function countControlHtml(code, n) {
-            const choice = window.cfgChoices[code];
-            const steps = COUNT_STEPS.filter(step => step < n);       // „Toate (n)” acoperă maximul
-            let selected = 'auto';
-            if (choice === 'all') selected = 'all';
-            else if (Number.isInteger(choice)) selected = steps.includes(choice) ? String(choice) : 'custom';
-            const opt = (value, label) => `<option value="${value}" ${selected === String(value) ? 'selected' : ''}>${label}</option>`;
-            const customValue = selected === 'custom' ? choice : '';
-            return `<span class="flex items-center gap-1.5 shrink-0" title="Câte întrebări din această materie">
-                <select class="cfg-count-select bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200 px-1.5 py-1 focus:ring-1 focus:ring-amber-500 outline-none" data-code="${escapeHtml(code)}" onchange="onCfgCountChange(this)">
-                    ${opt('auto', 'Auto')}${steps.map(step => opt(step, step)).join('')}${opt('all', `Toate (${n})`)}${opt('custom', 'Personalizat…')}
+window.updateCfgSummary = function () {
+    const el = document.getElementById('cfg-subject-summary');
+    if (!el) return;
+    const year = document.getElementById('cfg-year')?.value || 'ALL';
+    const sem = document.getElementById('cfg-semester')?.value || 'ALL';
+    const visible = getFilteredCategories(year, sem).map(c => c.code);
+    const chosen = new Set(visible.filter(code => cfgSelectedSubjects?.has(code)));
+    const avail = getCfgAvailableQuestions(year, sem, chosen);
+    const total = avail.length;
+    const countVal = document.getElementById('cfg-count')?.value || 'ALL';
+    const willUse = countVal === 'ALL' ? total : Math.min(total, parseInt(countVal, 10));
+    if (!chosen.size) {
+        el.innerHTML = `<span class="text-amber-400">Bifează cel puțin o materie.</span>`;
+        return;
+    }
+    const prog = loadProgress();
+    const unseen = countUnseenIn(avail, prog);
+    const passTxt = unseen < total ? ` (${unseen} nevăzute în trecerea curentă)` : '';
+    el.textContent = total
+        ? `${chosen.size} ${chosen.size === 1 ? 'materie selectată' : 'materii selectate'} · ${total} întrebări disponibile${passTxt} (sesiunea va avea ${willUse}).`
+        : 'Nu există întrebări pentru selecția curentă.';
+};
+
+function renderQuickStudyBar() {
+    const bar = document.getElementById('quick-study-bar');
+    if (!bar) return;
+    const s = loadStats();
+    const bms = loadBookmarks();
+    const now = Date.now();
+    const existingIds = new Set(window.questions.map(q => q.id));
+
+    let dueCount = 0;
+    let wrongCount = 0;
+    Object.entries(s.questions || {}).forEach(([id, e]) => {
+        if (!existingIds.has(id)) return;
+        if (isDueSRS(e, now)) dueCount++;
+        if (isTroublesome(e)) wrongCount++;
+    });
+    const bmCount = [...bms].filter(id => existingIds.has(id)).length;
+
+    if (!dueCount && !wrongCount && !bmCount && window.currentUser) {
+        bar.classList.add('hidden');
+        return;
+    }
+
+    const pills = [];
+    if (dueCount > 0) {
+        pills.push(`<button type="button" onclick="practiceSRSDue()" class="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-2 transition-all">
+            <i class="fa-solid fa-brain"></i> De revizuit azi (SRS): <span class="bg-amber-500 text-slate-950 px-1.5 py-0.5 rounded-md">${dueCount}</span>
+        </button>`);
+    }
+    if (wrongCount > 0) {
+        pills.push(`<button type="button" onclick="practiceWrong()" class="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-bold flex items-center gap-2 transition-all">
+            <i class="fa-solid fa-bullseye"></i> Greșite: <span class="bg-red-500/30 text-red-200 px-1.5 py-0.5 rounded-md">${wrongCount}</span>
+        </button>`);
+    }
+    if (bmCount > 0) {
+        pills.push(`<button type="button" onclick="practiceBookmarked()" class="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-2 transition-all">
+            <i class="fa-solid fa-bookmark"></i> Marcate (Capcane): <span class="bg-sky-500/30 text-sky-200 px-1.5 py-0.5 rounded-md">${bmCount}</span>
+        </button>`);
+    }
+
+    const guestCta = !window.currentUser
+        ? `<button type="button" onclick="openUserAuthModal('register')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-2 transition-all ml-auto">
+            <i class="fa-solid fa-cloud-arrow-up text-amber-400"></i> Creează cont rapid cu PIN (salvează progresul)
+        </button>`
+        : '';
+
+    bar.classList.remove('hidden');
+    bar.innerHTML = `<div class="flex flex-wrap items-center gap-2.5">
+        ${pills.length ? `<span class="text-xs font-semibold text-slate-400 mr-1"><i class="fa-solid fa-bolt text-amber-400 mr-1"></i> Acces rapid:</span>${pills.join('')}` : `<span class="text-xs text-slate-400">Progresul se salvează momentan doar local pe acest dispozitiv.</span>`}
+        ${guestCta}
+    </div>`;
+}
+
+// ---------- Setări categorii (admin) ----------
+window.openSettings = async function () {
+    if (!await requireAdminAuth('Setările de catalog necesită autentificare de administrator.')) return;
+    settingsDraftCatalog = window.SUBJECT_CATALOG.map(x => ({ ...x, originalCode: x.code }));
+    settingsOriginalCodes = new Set(window.SUBJECT_CATALOG.map(x => x.code));
+    renderSettingsCatalog();
+    document.getElementById('settings-modal').classList.remove('hidden');
+};
+
+window.closeSettings = function () {
+    document.getElementById('settings-modal').classList.add('hidden');
+};
+
+function renderSettingsCatalog() {
+    const container = document.getElementById('settings-subjects-list');
+    if (!container) return;
+    container.innerHTML = settingsDraftCatalog.map((item, idx) => `
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 sm:p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+            <div class="md:col-span-2">
+                <label class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Cod</label>
+                <input value="${escapeHtml(item.code)}" onchange="updateDraftCategory(${idx}, 'code', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-amber-300 font-bold outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div class="md:col-span-4">
+                <label class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Denumire</label>
+                <input value="${escapeHtml(item.label)}" onchange="updateDraftCategory(${idx}, 'label', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div class="md:col-span-2">
+                <label class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">An</label>
+                <select onchange="updateDraftCategory(${idx}, 'year', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:ring-2 focus:ring-amber-500">
+                    ${Array.from({ length: MAX_YEAR }, (_, i) => `<option value="${i + 1}" ${Number(item.year) === i + 1 ? 'selected' : ''}>Anul ${i + 1}</option>`).join('')}
                 </select>
-                <input type="number" min="1" max="${n}" value="${customValue}" placeholder="max ${n}" data-code="${escapeHtml(code)}" oninput="onCfgCustomInput(this)"
-                    class="cfg-count-custom ${selected === 'custom' ? '' : 'hidden'} w-20 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200 px-1.5 py-1 outline-none">
-            </span>`;
+            </div>
+            <div class="md:col-span-3">
+                <label class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Semestru</label>
+                <select onchange="updateDraftCategory(${idx}, 'semester', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white outline-none focus:ring-2 focus:ring-amber-500">
+                    <option value="ALL" ${item.semester === 'ALL' ? 'selected' : ''}>Ambele semestre</option>
+                    <option value="1" ${String(item.semester) === '1' ? 'selected' : ''}>Semestrul 1</option>
+                    <option value="2" ${String(item.semester) === '2' ? 'selected' : ''}>Semestrul 2</option>
+                </select>
+            </div>
+            <div class="md:col-span-1 flex md:justify-end pt-2 md:pt-4">
+                <button type="button" onclick="removeDraftCategory(${idx})" class="p-2 text-slate-500 hover:text-red-400" title="Șterge categorie">
+                    <i class="fa-solid fa-trash-can"></i>
+                </button>
+            </div>
+        </div>
+    `).join('');
+}
+
+window.updateDraftCategory = function (idx, field, value) {
+    if (!settingsDraftCatalog[idx]) return;
+    if (field === 'code') settingsDraftCatalog[idx].code = normalizeSubjectCode(value) || settingsDraftCatalog[idx].code;
+    else if (field === 'year') settingsDraftCatalog[idx].year = Number(value) || 1;
+    else settingsDraftCatalog[idx][field] = value;
+};
+
+window.removeDraftCategory = function (idx) {
+    if (settingsDraftCatalog.length <= 1) return showToast('Trebuie să existe cel puțin o categorie.', 'error');
+    settingsDraftCatalog.splice(idx, 1);
+    renderSettingsCatalog();
+};
+
+window.addSubjectCategory = function () {
+    const codeInput = document.getElementById('new-category-code');
+    const labelInput = document.getElementById('new-category-label');
+    const yearInput = document.getElementById('new-category-year');
+    const semInput = document.getElementById('new-category-semester');
+
+    const code = normalizeSubjectCode(codeInput.value);
+    const label = labelInput.value.trim();
+    if (!code || !label) return showToast('Completează codul și denumirea categoriei.', 'error');
+    if (settingsDraftCatalog.some(c => c.code === code)) return showToast('Există deja o categorie cu acest cod.', 'error');
+
+    settingsDraftCatalog.push({ code, label, year: Number(yearInput.value) || 1, semester: semInput.value || 'ALL', originalCode: null });
+    codeInput.value = '';
+    labelInput.value = '';
+    renderSettingsCatalog();
+};
+
+window.saveSubjectNames = async function () {
+    const cleaned = [];
+    const seen = new Set();
+    const renames = [];
+    for (const item of settingsDraftCatalog) {
+        const code = normalizeSubjectCode(item.code);
+        const label = String(item.label || '').trim();
+        if (!code || !label) return showToast('Fiecare categorie trebuie să aibă cod și denumire.', 'error');
+        if (seen.has(code)) return showToast(`Cod duplicat în catalog: ${code}`, 'error');
+        seen.add(code);
+        if (item.originalCode && item.originalCode !== code && settingsOriginalCodes.has(item.originalCode)) {
+            renames.push({ from: item.originalCode, to: code });
         }
+        cleaned.push({ code, label, year: Number(item.year) || 1, semester: item.semester || 'ALL' });
+    }
+    await runAdminAction(async () => {
+        await api('saveSubjects', { subjects: cleaned, renames });
+        closeSettings();
+        await fetchData();
+        showToast('Catalogul de categorii a fost salvat.', 'success');
+    }, 'Salvarea catalogului necesită autentificare de administrator.');
+};
 
-        function renderCfgSubjects() {
-            const box = document.getElementById('cfg-subject-list');
-            if (!box) return;
-            const categories = visibleCfgCategories();
-            if (!categories.length) {
-                box.innerHTML = '<div class="col-span-full text-sm text-slate-400 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3">Nu există materii pentru anul și semestrul alese.</div>';
-                updateCfgSummary();
-                return;
-            }
-            const order = selectedCfgSubjects();
-            box.innerHTML = categories.map(category => {
-                const n = questionsAvailable(category.code);
-                const on = n > 0 && window.cfgSelectedSubjects.has(category.code);
-                const rank = order.indexOf(category.code) + 1;
-                return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition-all ${n ? '' : 'opacity-50'} ${on ? CFG_ON : CFG_OFF}">
-                    <label class="flex items-start gap-3 min-w-0 flex-1 ${n ? 'cursor-pointer' : 'cursor-not-allowed'}">
-                        <input type="checkbox" class="cfg-subject-box mt-0.5 w-5 h-5 shrink-0 rounded accent-amber-500" data-code="${escapeHtml(category.code)}" ${on ? 'checked' : ''} ${n ? '' : 'disabled'} onchange="onCfgSubjectToggle(this)">
-                        <span class="min-w-0">
-                            <span class="block text-sm font-medium text-white break-words">${escapeHtml(category.code)} - ${escapeHtml(category.label)}${on && order.length > 1 ? ` <span class="text-[10px] text-amber-400/80 font-semibold" title="Ordinea bifării (contează la împărțirea restului)">#${rank}</span>` : ''}</span>
-                            <span class="block text-xs text-slate-400">${n} ${n === 1 ? 'întrebare' : 'întrebări'}</span>
-                        </span>
-                    </label>
-                    ${on ? countControlHtml(category.code, n) : ''}
-                </div>`;
-            }).join('');
-            updateCfgSummary();
+window.resetSubjectNames = function () {
+    settingsDraftCatalog = DEFAULT_SUBJECT_CATALOG.map(x => ({ ...x, originalCode: x.code }));
+    renderSettingsCatalog();
+    showToast('Catalogul inițial a fost încărcat. Apasă „Salvează catalogul” pentru a aplica.', 'info');
+};
+
+// =========================================================================
+// 6. QUIZ ENGINE (MOD EXERSARE + SIMULARE EXAMEN + NU ȘTIU + SRS + MARCAJE)
+// =========================================================================
+let quiz = {
+    mode: 'practice',
+    questions: [],
+    currentIndex: 0,
+    scoreCorrect: 0,
+    scoreWrong: 0,
+    answered: false,
+    userAnswers: {},
+    examAnswers: {},
+    examFlagged: {},
+    examStartedAt: 0,
+    examTotalSec: 0,
+    examRemainingSec: 0,
+    history: [],
+    cfg: null
+};
+let examTimerInterval = null;
+
+function stopExamTimer() {
+    if (examTimerInterval) {
+        clearInterval(examTimerInterval);
+        examTimerInterval = null;
+    }
+}
+
+function formatClock(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function updateExamClockUI() {
+    const clock = document.getElementById('quiz-exam-clock');
+    const box = document.getElementById('quiz-exam-timer');
+    if (clock) clock.textContent = formatClock(quiz.examRemainingSec);
+    if (box) {
+        if (quiz.examRemainingSec <= 60) {
+            box.className = 'bg-red-500/20 border border-red-500 text-red-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm animate-pulse';
+        } else if (quiz.examRemainingSec <= 300) {
+            box.className = 'bg-amber-500/20 border border-amber-500 text-amber-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
+        } else {
+            box.className = 'bg-amber-500/10 border border-amber-500/40 text-amber-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
         }
+    }
+    const answeredCount = Object.values(quiz.examAnswers).filter(arr => Array.isArray(arr) && arr.length > 0).length;
+    const ansEl = document.getElementById('quiz-exam-answered');
+    if (ansEl) ansEl.textContent = `${answeredCount}/${quiz.questions.length}`;
+}
 
-        window.onCfgSubjectToggle = function(input) {
-            const code = input.dataset.code;
-            if (input.checked) window.cfgSelectedSubjects.add(code); else window.cfgSelectedSubjects.delete(code);
-            saveCfgPrefs();
-            renderCfgSubjects();
-        };
+function tickExamTimer() {
+    if (quiz.mode !== 'exam') return stopExamTimer();
+    quiz.examRemainingSec = Math.max(0, quiz.examRemainingSec - 1);
+    updateExamClockUI();
+    if (quiz.examRemainingSec <= 0) {
+        stopExamTimer();
+        showToast('Timpul alocat examenului a expirat! Lucrarea a fost predată automat.', 'info');
+        finishExam(true);
+    }
+}
 
-        window.onCfgCountChange = function(select) {
-            const code = select.dataset.code;
-            const n = questionsAvailable(code);
-            const custom = select.parentElement.querySelector('.cfg-count-custom');
-            if (select.value === 'auto') delete window.cfgChoices[code];
-            else if (select.value === 'all') window.cfgChoices[code] = 'all';
-            else if (select.value === 'custom') {
-                const current = Number.isInteger(window.cfgChoices[code]) ? Math.min(window.cfgChoices[code], n) : Math.min(10, n);
-                window.cfgChoices[code] = current;
-                custom.value = current;
-            } else window.cfgChoices[code] = parseInt(select.value, 10);
-            custom.classList.toggle('hidden', select.value !== 'custom');
-            saveCfgPrefs();
-            updateCfgSummary();
-        };
+function computeExamSeconds(count) {
+    const sel = document.getElementById('cfg-exam-time')?.value || 'per_90';
+    if (sel.startsWith('per_')) {
+        const perQ = parseInt(sel.slice(4), 10) || 90;
+        return Math.max(60, count * perQ);
+    }
+    if (sel.startsWith('fixed_')) {
+        const mins = parseInt(sel.slice(6), 10) || 60;
+        return mins * 60;
+    }
+    return Math.max(60, count * 90);
+}
 
-        window.onCfgCustomInput = function(input) {
-            const code = input.dataset.code;
-            const n = questionsAvailable(code);
-            const typed = parseInt(input.value, 10);
-            if (!Number.isInteger(typed)) return;                      // câmp gol cât timp scrie
-            const value = Math.min(n, Math.max(1, typed));             // maximum = câte întrebări există în materie
-            if (value !== typed) input.value = value;
-            window.cfgChoices[code] = value;
-            saveCfgPrefs();
-            updateCfgSummary();
-        };
+function beginQuizWith(list, cfg) {
+    stopExamTimer();
+    const mode = cfg.mode === 'exam' ? 'exam' : 'practice';
+    const prepared = list.map(q => {
+        const opts = q.options.map((o, i) => ({ ...o, origIdx: i }));
+        if (cfg.shuffleOptions) shuffleArray(opts);
+        return { ...q, preparedOptions: opts };
+    });
 
-        window.setAllCfgSubjects = function(on) {
-            for (const category of visibleCfgCategories()) {
-                if (on && questionsAvailable(category.code) > 0) window.cfgSelectedSubjects.add(category.code);
-                if (!on) window.cfgSelectedSubjects.delete(category.code);
-            }
-            saveCfgPrefs();
-            renderCfgSubjects();
-        };
+    const examTotalSec = mode === 'exam' ? computeExamSeconds(prepared.length) : 0;
 
-        window.updateCfgSummary = function() {
-            const el = document.getElementById('cfg-subject-summary');
-            if (!el) return;
-            const { codes, total, plan } = cfgPlan();
-            if (!codes.length) {
-                el.className = 'text-xs text-slate-400';
-                el.textContent = 'Bifează cel puțin o materie ca să începi sesiunea.';
-                return;
-            }
-            document.querySelectorAll('.cfg-count-select').forEach(select => {
-                const autoOption = select.querySelector('option[value="auto"]');
-                if (autoOption) autoOption.textContent = `Auto (${plan.alloc[select.dataset.code] ?? 0})`;
+    quiz = {
+        mode,
+        questions: prepared,
+        currentIndex: 0,
+        scoreCorrect: 0,
+        scoreWrong: 0,
+        answered: false,
+        userAnswers: {},
+        examAnswers: {},
+        examFlagged: {},
+        examStartedAt: Date.now(),
+        examTotalSec,
+        examRemainingSec: examTotalSec,
+        history: [],
+        cfg
+    };
+
+    const isExam = mode === 'exam';
+    document.getElementById('quiz-practice-scores').classList.toggle('hidden', isExam);
+    document.getElementById('quiz-exam-timer-wrap').classList.toggle('hidden', !isExam);
+    document.getElementById('quiz-exam-nav-wrap').classList.toggle('hidden', !isExam);
+    document.getElementById('quiz-practice-actions').classList.toggle('hidden', isExam);
+    document.getElementById('quiz-exam-actions').classList.toggle('hidden', !isExam);
+    document.getElementById('quiz-progress-label').textContent = isExam ? 'Simulare Examen' : 'Progres Sesiune';
+
+    const hintEl = document.getElementById('quiz-shortcuts-hint');
+    if (hintEl) {
+        hintEl.innerHTML = isExam
+            ? '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&larr;</kbd>/<kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&rarr;</kbd> navigare'
+            : '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd>';
+    }
+
+    switchTab('quiz-active');
+    if (isExam) {
+        updateExamClockUI();
+        examTimerInterval = setInterval(tickExamTimer, 1000);
+    }
+    renderCurrentQuestion();
+}
+
+window.startQuiz = function () {
+    const year = document.getElementById('cfg-year').value;
+    const sem = document.getElementById('cfg-semester').value;
+    const countVal = document.getElementById('cfg-count').value;
+    const shuffleQ = document.getElementById('cfg-shuffle-questions').checked;
+    const shuffleOpt = document.getElementById('cfg-shuffle-options').checked;
+    const hideMulti = document.getElementById('cfg-hide-multi').checked;
+
+    const visibleCats = getFilteredCategories(year, sem).map(c => c.code);
+    const chosenSubjects = new Set(visibleCats.filter(code => cfgSelectedSubjects?.has(code)));
+    if (!chosenSubjects.size) {
+        showToast('Bifează cel puțin o materie juridică!', 'error');
+        return;
+    }
+
+    const pool = getCfgAvailableQuestions(year, sem, chosenSubjects);
+    if (!pool.length) {
+        showToast('Nu există întrebări pentru selecția aleasă!', 'error');
+        return;
+    }
+
+    const limit = countVal === 'ALL' ? pool.length : Math.min(pool.length, parseInt(countVal, 10));
+    const selected = drawLeastSeen(pool, limit, shuffleQ);
+    markInflight(selected);
+
+    const subjArr = [...chosenSubjects];
+    const label = subjArr.length === 1 ? (window.SUBJECT_LABELS[subjArr[0]] || subjArr[0]) : `${subjArr.length} materii`;
+    beginQuizWith(selected, {
+        year, sem, subjects: subjArr, countVal,
+        shuffleQ, shuffleOptions: shuffleOpt, hideMulti,
+        mode: window.quizMode, label
+    });
+};
+
+window.restartSession = function () {
+    if (!quiz.questions.length || !quiz.cfg) return switchTab('quiz-setup');
+    const byId = new Map(window.questions.map(q => [q.id, q]));
+    const fresh = quiz.questions.map(q => byId.get(q.id)).filter(Boolean);
+    if (!fresh.length) return switchTab('quiz-setup');
+    shuffleArray(fresh);
+    beginQuizWith(fresh, { ...quiz.cfg, shuffleQ: true, shuffleOptions: true });
+};
+
+window.repeatMissed = function () {
+    const missedIds = new Set(quiz.history.filter(h => !h.correct).map(h => h.id));
+    const list = window.questions.filter(q => missedIds.has(q.id));
+    if (!list.length) return;
+    shuffleArray(list);
+    beginQuizWith(list, {
+        shuffleOptions: quiz.cfg?.shuffleOptions ?? true,
+        hideMulti: quiz.cfg?.hideMulti ?? false,
+        mode: 'practice',
+        label: 'Repetare greșite',
+        noCycle: true
+    });
+};
+
+window.practiceWrong = function (subject) {
+    const s = loadStats();
+    const list = window.questions.filter(q => (!subject || q.subject === subject) && isTroublesome(s.questions[q.id]));
+    if (!list.length) return showToast('Nu ai întrebări greșite de repetat.', 'info');
+    list.sort((a, b) => ((s.questions[b.id]?.w || 0) - (s.questions[a.id]?.w || 0)) || (Math.random() - 0.5));
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    beginQuizWith(list, {
+        shuffleOptions: true,
+        hideMulti,
+        mode: 'practice',
+        label: subject ? `Greșite · ${window.SUBJECT_LABELS[subject] || subject}` : 'Întrebări greșite',
+        noCycle: true
+    });
+};
+
+window.practiceSRSDue = function (subject) {
+    const s = loadStats();
+    const now = Date.now();
+    const list = window.questions.filter(q => (!subject || q.subject === subject) && isDueSRS(s.questions[q.id], now));
+    if (!list.length) return showToast('Nu ai întrebări scadente azi la repetiția spațiată!', 'success');
+    list.sort((a, b) => {
+        const ea = s.questions[a.id] || {};
+        const eb = s.questions[b.id] || {};
+        return (ea.box || 0) - (eb.box || 0) || (ea.due || 0) - (eb.due || 0);
+    });
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    beginQuizWith(list, {
+        shuffleOptions: true,
+        hideMulti,
+        mode: 'practice',
+        label: subject ? `SRS · ${window.SUBJECT_LABELS[subject] || subject}` : 'Repetiție spațiată (SRS)',
+        noCycle: true
+    });
+};
+
+window.practiceBookmarked = function () {
+    const bms = loadBookmarks();
+    const list = window.questions.filter(q => bms.has(q.id));
+    if (!list.length) return showToast('Nu ai întrebări marcate încă.', 'info');
+    shuffleArray(list);
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    beginQuizWith(list, {
+        shuffleOptions: true,
+        hideMulti,
+        mode: 'practice',
+        label: 'Întrebări marcate (Capcane)',
+        noCycle: true
+    });
+};
+
+window.practiceFilteredBank = function () {
+    const list = getFilteredBankQuestions();
+    if (!list.length) return showToast('Nu există întrebări în rezultatele filtrate.', 'error');
+    const copy = [...list];
+    shuffleArray(copy);
+    const search = document.getElementById('bank-search')?.value.trim();
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    beginQuizWith(copy, {
+        shuffleOptions: true,
+        hideMulti,
+        mode: 'practice',
+        label: search ? `Căutare: „${search.slice(0, 30)}”` : 'Selecție din Baza Întrebări',
+        noCycle: true
+    });
+};
+
+function renderExamNav() {
+    const nav = document.getElementById('quiz-exam-nav');
+    if (!nav || quiz.mode !== 'exam') return;
+    nav.innerHTML = quiz.questions.map((_, i) => {
+        const isCurrent = i === quiz.currentIndex;
+        const isAnswered = Array.isArray(quiz.examAnswers[i]) && quiz.examAnswers[i].length > 0;
+        const isFlagged = !!quiz.examFlagged[i];
+        let cls = 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500';
+        if (isFlagged) cls = 'bg-purple-500/25 text-purple-200 border-purple-400';
+        else if (isAnswered) cls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60';
+        if (isCurrent) cls += ' ring-2 ring-amber-400 text-white font-bold';
+        return `<button type="button" onclick="jumpToExamQuestion(${i})" class="w-8 h-8 rounded-lg border text-xs font-semibold transition-all flex items-center justify-center relative ${cls}">
+            ${i + 1}${isFlagged ? '<span class="w-1.5 h-1.5 rounded-full bg-purple-300 absolute top-0.5 right-0.5"></span>' : ''}
+        </button>`;
+    }).join('');
+}
+
+window.jumpToExamQuestion = function (index) {
+    if (quiz.mode !== 'exam') return;
+    if (index < 0 || index >= quiz.questions.length) return;
+    quiz.currentIndex = index;
+    renderCurrentQuestion();
+};
+
+window.prevExamQuestion = function () {
+    if (quiz.mode !== 'exam' || quiz.currentIndex <= 0) return;
+    quiz.currentIndex--;
+    renderCurrentQuestion();
+};
+
+window.nextExamQuestion = function () {
+    if (quiz.mode !== 'exam' || quiz.currentIndex >= quiz.questions.length - 1) return;
+    quiz.currentIndex++;
+    renderCurrentQuestion();
+};
+
+window.toggleExamFlag = function () {
+    if (quiz.mode !== 'exam') return;
+    quiz.examFlagged[quiz.currentIndex] = !quiz.examFlagged[quiz.currentIndex];
+    updateExamFlagBtn();
+    renderExamNav();
+};
+
+function updateExamFlagBtn() {
+    const btn = document.getElementById('btn-exam-flag');
+    if (!btn) return;
+    const flagged = !!quiz.examFlagged[quiz.currentIndex];
+    btn.className = flagged
+        ? 'px-4 py-3 bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 font-semibold rounded-xl border border-purple-400 transition-all text-sm flex items-center gap-1.5'
+        : 'px-4 py-3 bg-slate-800 hover:bg-slate-700 text-purple-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5';
+    btn.innerHTML = `<i class="${flagged ? 'fa-solid' : 'fa-regular'} fa-flag"></i> <span>${flagged ? 'Marcat' : 'Verifică'}</span>`;
+}
+
+function renderCurrentQuestion() {
+    const q = quiz.questions[quiz.currentIndex];
+    const isExam = quiz.mode === 'exam';
+    quiz.answered = false;
+    quiz.userAnswers = {};
+
+    if (isExam) {
+        const saved = quiz.examAnswers[quiz.currentIndex] || [];
+        saved.forEach(idx => { quiz.userAnswers[idx] = true; });
+    }
+
+    document.getElementById('quiz-subject-badge').textContent = window.SUBJECT_LABELS[q.subject] || q.subject;
+    document.getElementById('quiz-sem-badge').textContent = `An ${q.year || 1} · Sem ${q.semester}`;
+    document.getElementById('quiz-counter').textContent = `Întrebarea ${quiz.currentIndex + 1} din ${quiz.questions.length}`;
+    document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
+    document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
+    renderCurrentQuestionVotes();
+    renderCurrentQuestionBookmark();
+
+    const pct = ((quiz.currentIndex + 1) / quiz.questions.length) * 100;
+    document.getElementById('quiz-progress-fill').style.width = `${pct}%`;
+
+    const correctCount = q.preparedOptions.filter(o => o.correct).length;
+    const badgeMulti = document.getElementById('badge-multi-correct');
+    const hideMulti = !!(quiz.cfg && quiz.cfg.hideMulti);
+    if (correctCount > 1 && !hideMulti) badgeMulti.classList.remove('hidden');
+    else badgeMulti.classList.add('hidden');
+
+    document.getElementById('quiz-question-text').textContent = q.text;
+
+    const optionsContainer = document.getElementById('quiz-options-container');
+    optionsContainer.innerHTML = '';
+
+    q.preparedOptions.forEach((opt, idx) => {
+        const letter = String.fromCharCode(65 + idx);
+        const btn = document.createElement('div');
+        const isChecked = !!quiz.userAnswers[idx];
+        btn.id = `quiz-opt-${idx}`;
+        btn.className = isChecked
+            ? 'group flex items-start gap-3.5 p-4 rounded-xl border border-amber-500 bg-amber-500/10 cursor-pointer transition-all select-none'
+            : 'group flex items-start gap-3.5 p-4 rounded-xl border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:bg-slate-900 cursor-pointer transition-all select-none';
+        btn.onclick = () => toggleOption(idx);
+
+        btn.innerHTML = `
+            <div class="w-7 h-7 rounded-lg border-2 ${isChecked ? 'border-amber-400 bg-amber-500 text-slate-950' : 'border-slate-700 bg-slate-900 text-slate-400 group-hover:border-amber-500'} flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 transition-colors" id="quiz-opt-letter-${idx}">
+                ${letter}
+            </div>
+            <div class="flex-1 text-sm sm:text-base text-slate-200 leading-relaxed pt-0.5" id="quiz-opt-text-${idx}">
+                ${escapeHtml(opt.text)}
+            </div>
+            <div class="shrink-0 mt-0.5 text-lg hidden" id="quiz-opt-icon-${idx}"></div>
+        `;
+        optionsContainer.appendChild(btn);
+    });
+
+    document.getElementById('quiz-explanation-box').classList.add('hidden');
+
+    if (isExam) {
+        document.getElementById('btn-exam-prev').disabled = quiz.currentIndex === 0;
+        document.getElementById('btn-exam-next').disabled = quiz.currentIndex === quiz.questions.length - 1;
+        updateExamFlagBtn();
+        updateExamClockUI();
+        renderExamNav();
+    } else {
+        document.getElementById('btn-dont-know').classList.remove('hidden');
+        document.getElementById('btn-submit-answer').classList.remove('hidden');
+        document.getElementById('btn-next-question').classList.add('hidden');
+    }
+}
+
+function toggleOption(idx) {
+    if (quiz.answered && quiz.mode !== 'exam') return;
+
+    const btn = document.getElementById(`quiz-opt-${idx}`);
+    const letterBox = document.getElementById(`quiz-opt-letter-${idx}`);
+
+    if (quiz.userAnswers[idx]) {
+        delete quiz.userAnswers[idx];
+        btn.className = 'group flex items-start gap-3.5 p-4 rounded-xl border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:bg-slate-900 cursor-pointer transition-all select-none';
+        letterBox.className = 'w-7 h-7 rounded-lg border-2 border-slate-700 bg-slate-900 text-slate-400 group-hover:border-amber-500 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 transition-colors';
+    } else {
+        quiz.userAnswers[idx] = true;
+        btn.className = 'group flex items-start gap-3.5 p-4 rounded-xl border border-amber-500 bg-amber-500/10 cursor-pointer transition-all select-none';
+        letterBox.className = 'w-7 h-7 rounded-lg border-2 border-amber-400 bg-amber-500 text-slate-950 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 transition-colors';
+    }
+
+    if (quiz.mode === 'exam') {
+        quiz.examAnswers[quiz.currentIndex] = Object.keys(quiz.userAnswers).map(Number);
+        updateExamClockUI();
+        renderExamNav();
+    }
+}
+
+function revealPracticeResult(isFullyCorrect, skipped = false) {
+    const q = quiz.questions[quiz.currentIndex];
+    quiz.answered = true;
+
+    q.preparedOptions.forEach((opt, idx) => {
+        const isSelected = !!quiz.userAnswers[idx];
+        const btn = document.getElementById(`quiz-opt-${idx}`);
+        const letterBox = document.getElementById(`quiz-opt-letter-${idx}`);
+        const iconDiv = document.getElementById(`quiz-opt-icon-${idx}`);
+
+        btn.classList.remove('cursor-pointer', 'hover:border-amber-500/50', 'hover:bg-slate-900');
+        iconDiv.classList.remove('hidden');
+
+        if (opt.correct && isSelected) {
+            btn.className = 'flex items-start gap-3.5 p-4 rounded-xl border border-emerald-500 bg-emerald-500/10 transition-all';
+            letterBox.className = 'w-7 h-7 rounded-lg bg-emerald-500 text-slate-950 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5';
+            iconDiv.innerHTML = '<i class="fa-solid fa-circle-check text-emerald-400"></i>';
+        } else if (!opt.correct && isSelected) {
+            btn.className = 'flex items-start gap-3.5 p-4 rounded-xl border border-red-500 bg-red-500/10 transition-all';
+            letterBox.className = 'w-7 h-7 rounded-lg bg-red-500 text-white flex items-center justify-center font-bold text-xs shrink-0 mt-0.5';
+            iconDiv.innerHTML = '<i class="fa-solid fa-circle-xmark text-red-400"></i>';
+        } else if (opt.correct && !isSelected) {
+            btn.className = skipped
+                ? 'flex items-start gap-3.5 p-4 rounded-xl border-2 border-emerald-500/80 bg-emerald-500/10 transition-all'
+                : 'flex items-start gap-3.5 p-4 rounded-xl border-2 border-dashed border-emerald-500/70 bg-emerald-500/5 transition-all';
+            letterBox.className = 'w-7 h-7 rounded-lg border-2 border-emerald-500 text-emerald-400 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5';
+            iconDiv.innerHTML = skipped
+                ? '<i class="fa-solid fa-circle-check text-emerald-400" title="Variantă corectă"></i>'
+                : '<i class="fa-solid fa-triangle-exclamation text-amber-400" title="Variantă corectă nealeasă"></i>';
+        } else {
+            btn.className = 'flex items-start gap-3.5 p-4 rounded-xl border border-slate-800/50 bg-slate-950/40 opacity-50 transition-all';
+            iconDiv.classList.add('hidden');
+        }
+    });
+
+    if (isFullyCorrect) quiz.scoreCorrect++;
+    else quiz.scoreWrong++;
+
+    quiz.history.push({
+        id: q.id,
+        subject: q.subject,
+        correct: isFullyCorrect,
+        skipped,
+        selectedTexts: q.preparedOptions.filter((_, idx) => !!quiz.userAnswers[idx]).map(o => o.text),
+    });
+    recordAnswer(q, isFullyCorrect, quiz.cfg);
+
+    document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
+    document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
+
+    const expBox = document.getElementById('quiz-explanation-box');
+    const expText = document.getElementById('quiz-explanation-text');
+    if (q.explanation && q.explanation.trim() !== '') {
+        expText.textContent = q.explanation;
+        expBox.classList.remove('hidden');
+    } else if (skipped) {
+        expText.textContent = 'Această întrebare nu are încă o explicație juridică. Poți folosi „Propune modificare” ca să adaugi una.';
+        expBox.classList.remove('hidden');
+    }
+
+    document.getElementById('btn-dont-know').classList.add('hidden');
+    document.getElementById('btn-submit-answer').classList.add('hidden');
+    const nextBtn = document.getElementById('btn-next-question');
+    nextBtn.classList.remove('hidden');
+    nextBtn.innerHTML = quiz.currentIndex === quiz.questions.length - 1
+        ? 'Vezi Rezultatele <i class="fa-solid fa-flag-checkered ml-1.5"></i>'
+        : 'Următoarea Întrebare <i class="fa-solid fa-chevron-right ml-1.5"></i>';
+}
+
+window.submitCurrentAnswer = function () {
+    if (quiz.answered || quiz.mode === 'exam') return;
+    if (!Object.keys(quiz.userAnswers).length) {
+        showToast('Selectează cel puțin o variantă sau apasă „Nu știu”.', 'error');
+        return;
+    }
+
+    const q = quiz.questions[quiz.currentIndex];
+    let isFullyCorrect = true;
+    q.preparedOptions.forEach((opt, idx) => {
+        const isSelected = !!quiz.userAnswers[idx];
+        if ((opt.correct && !isSelected) || (!opt.correct && isSelected)) isFullyCorrect = false;
+    });
+    revealPracticeResult(isFullyCorrect, false);
+};
+
+window.skipAsDontKnow = function () {
+    if (quiz.answered || quiz.mode === 'exam') return;
+    quiz.userAnswers = {};
+    revealPracticeResult(false, true);
+};
+
+window.nextQuestion = function () {
+    if (quiz.currentIndex < quiz.questions.length - 1) {
+        quiz.currentIndex++;
+        renderCurrentQuestion();
+    } else {
+        showResults();
+    }
+};
+
+window.finishExamConfirm = function () {
+    if (quiz.mode !== 'exam') return;
+    const total = quiz.questions.length;
+    const answeredCount = Object.values(quiz.examAnswers).filter(arr => Array.isArray(arr) && arr.length > 0).length;
+    const unanswered = total - answeredCount;
+    const msg = unanswered > 0
+        ? `Ai ${unanswered} ${unanswered === 1 ? 'întrebare nerăspunsă' : 'întrebări nerăspunse'} din ${total}. Predai examenul acum?`
+        : `Ai răspuns la toate cele ${total} întrebări. Predai examenul pentru corectare?`;
+    if (confirm(msg)) finishExam(false);
+};
+
+function finishExam(timedOut = false) {
+    stopExamTimer();
+    quiz.scoreCorrect = 0;
+    quiz.scoreWrong = 0;
+    quiz.history = [];
+
+    quiz.questions.forEach((q, i) => {
+        const selSet = new Set(quiz.examAnswers[i] || []);
+        let isCorrect = selSet.size > 0;
+        if (isCorrect) {
+            q.preparedOptions.forEach((opt, optIdx) => {
+                const chosen = selSet.has(optIdx);
+                if ((opt.correct && !chosen) || (!opt.correct && chosen)) isCorrect = false;
             });
-            const allExplicit = plan.explicit.size === codes.length;
-            const parts = codes.length <= 8 ? codes.map(code => `${code} ${plan.alloc[code] || 0}`).join(' · ') : `${codes.length} materii`;
-            let text = `${parts} = ${plan.total} ${plan.total === 1 ? 'întrebare' : 'întrebări'}`;
-            const short = !allExplicit && total && plan.total < total;
-            if (short) text += ` (nu ${total}), fără repetări`;
-            el.className = short ? 'text-xs text-amber-300' : 'text-xs text-slate-400';
-            el.textContent = text;
-        };
-
-        function renderSubjectSelects() {
-            buildYearOptions(document.getElementById('cfg-year'), document.getElementById('cfg-year')?.value || 1, false);
-            buildYearOptions(document.getElementById('bank-year-filter'), document.getElementById('bank-year-filter')?.value || 'ALL', true);
-            buildYearOptions(document.getElementById('form-q-year'), document.getElementById('form-q-year')?.value || 1, false);
-
-            const cfgYear = document.getElementById('cfg-year')?.value || '1';
-            const cfgSem = document.getElementById('cfg-semester')?.value || 'ALL';
-            const bankYear = document.getElementById('bank-year-filter')?.value || 'ALL';
-            const bankSem = document.getElementById('bank-sem-filter')?.value || 'ALL';
-            const formYear = document.getElementById('form-q-year')?.value || '1';
-            const formSem = document.getElementById('form-q-sem')?.value || '1';
-
-            renderCfgSubjects();
-            renderCategoryOptions(document.getElementById('bank-subject-filter'), true, bankYear, bankSem);
-            renderCategoryOptions(document.getElementById('form-q-subject'), false, formYear, formSem);
         }
+        if (isCorrect) quiz.scoreCorrect++;
+        else quiz.scoreWrong++;
 
-        window.refreshCategorySelects = function() {
-            renderSubjectSelects();
-            renderQuestionsBank();
-        };
+        quiz.history.push({
+            id: q.id,
+            subject: q.subject,
+            correct: isCorrect,
+            skipped: selSet.size === 0,
+            selectedTexts: q.preparedOptions.filter((_, optIdx) => selSet.has(optIdx)).map(o => o.text),
+        });
+        recordAnswer(q, isCorrect, quiz.cfg);
+    });
 
-        // Categoriile vin de la server (catalogul salvat + cele care apar în întrebări).
-        function setSubjects(list) {
-            const normalized = normalizeCategoryConfig(list);
-            window.subjectCategories = normalized.length ? normalized : getDefaultCategories();
-            syncSubjectConfigMap();
+    quiz.examElapsedSec = Math.max(1, Math.round((Date.now() - quiz.examStartedAt) / 1000));
+    quiz.examTimedOut = timedOut;
+    showResults();
+}
+
+function showResults() {
+    stopExamTimer();
+    const total = quiz.questions.length;
+    const correct = quiz.scoreCorrect;
+    const pct = total ? Math.round((correct / total) * 100) : 0;
+    const grade = total ? Math.max(1, (correct / total) * 10).toFixed(2) : '1.00';
+
+    document.getElementById('res-title').textContent = quiz.mode === 'exam' ? 'Simulare Examen Finalizată!' : 'Sesiune Finalizată!';
+    const durEl = document.getElementById('res-duration-badge');
+    if (quiz.mode === 'exam' && durEl) {
+        durEl.textContent = `Timp folosit: ${formatClock(quiz.examElapsedSec || 0)}${quiz.examTimedOut ? ' (timp expirat)' : ''}`;
+        durEl.classList.remove('hidden');
+    } else if (durEl) {
+        durEl.classList.add('hidden');
+    }
+
+    document.getElementById('res-score-percent').textContent = `${pct}%`;
+    document.getElementById('res-correct-count').textContent = `${correct} / ${total}`;
+    document.getElementById('res-grade').textContent = grade;
+
+    let feedback = '';
+    if (pct >= 90) feedback = 'Excelent! Stăpânești foarte bine materia juridică analizată.';
+    else if (pct >= 70) feedback = 'Foarte bine! Mai ai câteva detalii fine de ajustat.';
+    else if (pct >= 50) feedback = 'Rezultat acceptabil (promovat). Merită să reiei grilele greșite.';
+    else feedback = 'Rezultat slab. Recomandăm reluarea noțiunilor de bază și exersarea grilelor greșite.';
+
+    document.getElementById('res-feedback-text').textContent = feedback;
+
+    recordSession(quiz);
+    syncUserStateNow();
+
+    const byId = new Map(quiz.questions.map(q => [q.id, q]));
+    const missedEntries = quiz.history.filter(h => !h.correct);
+    const wrap = document.getElementById('res-missed-wrap');
+    const listEl = document.getElementById('res-missed-list');
+    document.getElementById('res-missed-count').textContent = missedEntries.length;
+    document.getElementById('btn-repeat-missed').classList.toggle('hidden', !missedEntries.length);
+    document.getElementById('btn-restart-session').classList.toggle('hidden', !total);
+
+    if (missedEntries.length) {
+        const bms = loadBookmarks();
+        wrap.classList.remove('hidden');
+        listEl.innerHTML = missedEntries.map(h => {
+            const q = byId.get(h.id);
+            if (!q) return '';
+            const isBm = bms.has(q.id);
+            const selectedHtml = h.skipped
+                ? `<div class="text-xs text-slate-500 italic">Răspunsul tău: Nu ai ales nicio variantă / Nu știu</div>`
+                : `<div class="text-xs text-red-300/90"><span class="text-slate-400">Ai ales:</span> ${h.selectedTexts.map(t => escapeHtml(t)).join('; ')}</div>`;
+            return `<div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-bold text-amber-400">${escapeHtml(window.SUBJECT_LABELS[q.subject] || q.subject)}</span>
+                    <button type="button" data-qbm="${escapeHtml(q.id)}" onclick="toggleBookmark('${escapeHtml(q.id)}')" class="text-xs px-2 py-1 rounded-lg border transition-colors ${isBm ? 'bg-sky-500/20 border-sky-500/50 text-sky-300' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-sky-300'}" title="Marchează ca întrebare capcană">
+                        <i class="${isBm ? 'fa-solid' : 'fa-regular'} fa-bookmark"></i>
+                    </button>
+                </div>
+                <p class="text-sm text-white font-medium leading-relaxed">${escapeHtml(q.text)}</p>
+                ${selectedHtml}
+                <ul class="space-y-1 text-xs text-emerald-300">${q.options.filter(o => o.correct).map(o => `<li class="flex gap-1.5"><i class="fa-solid fa-check mt-0.5 shrink-0"></i><span>${escapeHtml(o.text)}</span></li>`).join('')}</ul>
+                ${q.explanation ? `<p class="text-xs text-slate-400 italic border-t border-slate-800 pt-2">${escapeHtml(q.explanation)}</p>` : ''}
+            </div>`;
+        }).join('');
+    } else {
+        wrap.classList.add('hidden');
+        listEl.innerHTML = '';
+    }
+
+    switchTab('quiz-results');
+}
+
+window.confirmExitQuiz = function () {
+    if (confirm('Ești sigur că vrei să părăsești sesiunea curentă?')) {
+        stopExamTimer();
+        syncUserStateNow();
+        switchTab('quiz-setup');
+    }
+};
+
+// Scurtături tastatură
+document.addEventListener('keydown', (e) => {
+    const activeTag = document.activeElement?.tagName;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
+    if (document.getElementById('tab-quiz-active').classList.contains('hidden')) return;
+    if (!document.getElementById('question-modal').classList.contains('hidden')) return;
+    if (!document.getElementById('auth-prompt-modal').classList.contains('hidden')) return;
+    if (!document.getElementById('user-auth-modal').classList.contains('hidden')) return;
+    if (!document.getElementById('user-account-modal').classList.contains('hidden')) return;
+
+    const q = quiz.questions[quiz.currentIndex];
+    if (!q) return;
+    const key = e.key.toLowerCase();
+
+    if (key >= '1' && key <= '6') {
+        const idx = parseInt(key, 10) - 1;
+        if (idx < q.preparedOptions.length) toggleOption(idx);
+    } else if (key >= 'a' && key <= 'f') {
+        const idx = key.charCodeAt(0) - 97;
+        if (idx < q.preparedOptions.length) toggleOption(idx);
+    } else if (quiz.mode === 'exam') {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); prevExamQuestion(); }
+        else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); nextExamQuestion(); }
+    } else {
+        if (key === 'n' && !quiz.answered) {
+            e.preventDefault();
+            skipAsDontKnow();
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (!quiz.answered) submitCurrentAnswer();
+            else nextQuestion();
         }
+    }
+});
 
+// =========================================================================
+// 7. BAZA DE ÎNTREBĂRI (VOTARE, MARCAJE, FILTRE ÎNTREȚINERE, CRUD)
+// =========================================================================
+function getFilteredBankQuestions() {
+    const search = (document.getElementById('bank-search')?.value || '').toLowerCase().trim();
+    const year = document.getElementById('bank-year-filter')?.value || 'ALL';
+    const sem = document.getElementById('bank-sem-filter')?.value || 'ALL';
+    const subj = document.getElementById('bank-subject-filter')?.value || 'ALL';
+    const maint = document.getElementById('bank-maint-filter')?.value || 'ALL';
+    const sort = document.getElementById('bank-sort-filter')?.value || 'DEFAULT';
+    const bms = maint === 'BOOKMARKED' ? loadBookmarks() : null;
 
-        function renderSettingsSubjects() {
-            const container = document.getElementById('settings-subjects-list');
-            if (!container) return;
-            buildYearOptions(document.getElementById('new-category-year'), document.getElementById('new-category-year')?.value || 1, false);
+    let filtered = window.questions.filter(q => {
+        if (year !== 'ALL' && Number(q.year || 1) !== Number(year)) return false;
+        if (sem !== 'ALL' && Number(q.semester) !== Number(sem)) return false;
+        if (subj !== 'ALL' && q.subject !== subj) return false;
 
-            if (!window.subjectCategories.length) {
-                container.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-xl p-6 text-center text-sm text-slate-500">Nu există categorii. Adaugă prima categorie mai jos.</div>`;
-                return;
-            }
+        if (maint === 'NO_EXPLANATION' && q.explanation && q.explanation.trim()) return false;
+        if (maint === 'HAS_DISLIKES' && (Number(q.dislikes) || 0) <= 0) return false;
+        if (maint === 'BOOKMARKED' && !bms.has(q.id)) return false;
 
-            container.innerHTML = window.subjectCategories.map(category => `
-                <div class="grid grid-cols-1 md:grid-cols-[120px_1fr_1fr_130px_150px_auto] gap-3 items-center bg-slate-950 border border-slate-800 rounded-xl p-3.5">
-                    <div>
-                        <span class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Cod</span>
-                        <input type="text" data-subject-code="${escapeHtml(category.code)}" value="${escapeHtml(category.code)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm font-bold uppercase text-amber-400 focus:ring-2 focus:ring-amber-500 outline-none" maxlength="30">
-                    </div>
-                    <div>
-                        <span class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Denumire / Label</span>
-                        <input type="text" data-subject-label="${escapeHtml(category.code)}" value="${escapeHtml(category.label)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none" maxlength="120">
-                    </div>
-                    <div>
-                        <span class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">An</span>
-                        <select data-subject-year="${escapeHtml(category.code)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
-                            ${YEAR_OPTIONS.map(year => `<option value="${year}" ${String(category.year) === String(year) ? 'selected' : ''}>Anul ${year}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div>
-                        <span class="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">Semestru</span>
-                        <select data-subject-semester="${escapeHtml(category.code)}" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
-                            <option value="ALL" ${String(category.semester) === 'ALL' ? 'selected' : ''}>Ambele semestre</option>
-                            <option value="1" ${String(category.semester) === '1' ? 'selected' : ''}>Semestrul 1</option>
-                            <option value="2" ${String(category.semester) === '2' ? 'selected' : ''}>Semestrul 2</option>
-                        </select>
-                    </div>
-                    <button type="button" onclick="deleteSubjectCategory('${escapeHtml(category.code)}')" class="p-2.5 text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-all" title="Șterge categoria">
+        if (search) {
+            const inText = q.text.toLowerCase().includes(search);
+            const inExp = q.explanation && q.explanation.toLowerCase().includes(search);
+            const inOpts = q.options.some(o => o.text.toLowerCase().includes(search));
+            if (!inText && !inExp && !inOpts) return false;
+        }
+        return true;
+    });
+
+    if (sort === 'MOST_DISLIKES') {
+        filtered = [...filtered].sort((a, b) => (b.dislikes || 0) - (a.dislikes || 0) || (a.likes || 0) - (b.likes || 0));
+    } else if (sort === 'MOST_LIKES') {
+        filtered = [...filtered].sort((a, b) => (b.likes || 0) - (a.likes || 0) || (a.dislikes || 0) - (b.dislikes || 0));
+    } else if (sort === 'NO_EXP_FIRST') {
+        filtered = [...filtered].sort((a, b) => Number(!!(a.explanation && a.explanation.trim())) - Number(!!(b.explanation && b.explanation.trim())));
+    }
+    return filtered;
+}
+
+window.renderQuestionsBank = function () {
+    const container = document.getElementById('questions-list-container');
+    if (!container) return;
+
+    const filtered = getFilteredBankQuestions();
+    const countBadge = document.getElementById('bank-filtered-count');
+    const practiceBtn = document.getElementById('btn-practice-filtered');
+    if (countBadge) countBadge.textContent = filtered.length;
+    if (practiceBtn) practiceBtn.disabled = filtered.length === 0;
+
+    if (!filtered.length) {
+        container.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-10 rounded-2xl text-center space-y-3">
+            <i class="fa-solid fa-folder-open text-4xl text-slate-600"></i>
+            <p class="text-slate-400">Nu s-au găsit întrebări care să corespundă filtrelor curente.</p>
+        </div>`;
+        updateBulkSelectUI([]);
+        return;
+    }
+
+    const qv = loadQVotes();
+    const bms = loadBookmarks();
+
+    container.innerHTML = filtered.map(q => {
+        const isSelected = window.selectedQuestionIds.has(q.id);
+        const myVote = qv[q.id] || 'NONE';
+        const isBm = bms.has(q.id);
+        const likeCls = myVote === 'LIKE'
+            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-emerald-300';
+        const dislikeCls = myVote === 'DISLIKE'
+            ? 'bg-red-500/20 border-red-500/50 text-red-300'
+            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-red-300';
+        const bmCls = isBm
+            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-sky-300';
+
+        const optsHtml = q.options.map((o, idx) => `
+            <div class="flex items-start gap-2.5 text-xs sm:text-sm ${o.correct ? 'text-emerald-400 font-semibold' : 'text-slate-400'}">
+                <span class="w-5 h-5 rounded-md ${o.correct ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-slate-800 text-slate-500'} flex items-center justify-center font-bold text-[10px] shrink-0 mt-0.5">${String.fromCharCode(65 + idx)}</span>
+                <span class="flex-1">${escapeHtml(o.text)}</span>
+                ${o.correct ? '<i class="fa-solid fa-check text-emerald-400 shrink-0 mt-1"></i>' : ''}
+            </div>
+        `).join('');
+
+        return `
+        <div class="bg-slate-900 border ${isSelected ? 'border-amber-500 bg-amber-500/5' : 'border-slate-800'} hover:border-slate-700 rounded-2xl p-4 sm:p-6 transition-all space-y-4 shadow-lg">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                <div class="flex items-center gap-2.5 flex-wrap">
+                    <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="toggleQuestionSelection('${escapeHtml(q.id)}', this.checked)" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 cursor-pointer shrink-0">
+                    <span class="px-2.5 py-0.5 rounded-md text-xs font-bold uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20">${escapeHtml(window.SUBJECT_LABELS[q.subject] || q.subject)}</span>
+                    <span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-800 text-slate-300">An ${q.year || 1} · Sem ${q.semester}</span>
+                    ${!(q.explanation && q.explanation.trim()) ? '<span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">Fără explicație</span>' : ''}
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <button type="button" data-qbm="${escapeHtml(q.id)}" onclick="toggleBookmark('${escapeHtml(q.id)}')" class="${bmCls} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1" title="Marchează întrebarea (capcană / de revizuit)">
+                        <i class="${isBm ? 'fa-solid' : 'fa-regular'} fa-bookmark"></i>
+                    </button>
+                    <button type="button" data-qvote-like="${escapeHtml(q.id)}" onclick="voteQuestionById('${escapeHtml(q.id)}', 'LIKE')" class="${likeCls} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1" title="Îmi place întrebarea">
+                        <i class="${myVote === 'LIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-up"></i> <span>${q.likes || 0}</span>
+                    </button>
+                    <button type="button" data-qvote-dislike="${escapeHtml(q.id)}" onclick="voteQuestionById('${escapeHtml(q.id)}', 'DISLIKE')" class="${dislikeCls} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1" title="Nu mi se pare bună întrebarea">
+                        <i class="${myVote === 'DISLIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-down"></i> <span>${q.dislikes || 0}</span>
+                    </button>
+                    <button onclick="openProposeEditModal('${escapeHtml(q.id)}')" class="bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-700 transition-colors flex items-center gap-1" title="Propune o modificare">
+                        <i class="fa-solid fa-lightbulb text-amber-400"></i> <span class="hidden sm:inline">Propune</span>
+                    </button>
+                    <button onclick="editQuestionDirect('${escapeHtml(q.id)}')" class="text-slate-400 hover:text-white p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 transition-colors text-xs" title="Editează direct (Admin)">
+                        <i class="fa-solid fa-pen-to-square"></i>
+                    </button>
+                    <button onclick="deleteQuestionDirect('${escapeHtml(q.id)}')" class="text-slate-400 hover:text-red-400 p-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 transition-colors text-xs" title="Șterge direct (Admin)">
                         <i class="fa-solid fa-trash-can"></i>
                     </button>
                 </div>
-            `).join('');
+            </div>
+
+            <p class="text-sm sm:text-base font-semibold text-white leading-relaxed">${escapeHtml(q.text)}</p>
+
+            <div class="space-y-1.5 pl-1">${optsHtml}</div>
+
+            ${q.explanation ? `
+            <div class="bg-slate-950/70 border border-slate-800/80 rounded-xl p-3 text-xs text-slate-400 italic flex items-start gap-2">
+                <i class="fa-solid fa-circle-info text-amber-500/70 mt-0.5 shrink-0"></i>
+                <span>${escapeHtml(q.explanation)}</span>
+            </div>` : ''}
+        </div>
+        `;
+    }).join('');
+
+    updateBulkSelectUI(filtered);
+};
+
+window.toggleQuestionSelection = function (id, checked) {
+    if (checked) window.selectedQuestionIds.add(id);
+    else window.selectedQuestionIds.delete(id);
+    renderQuestionsBank();
+};
+
+window.toggleSelectAllQuestions = function (checked) {
+    getFilteredBankQuestions().forEach(q => {
+        if (checked) window.selectedQuestionIds.add(q.id);
+        else window.selectedQuestionIds.delete(q.id);
+    });
+    renderQuestionsBank();
+};
+
+function updateBulkSelectUI(visibleList) {
+    const count = window.selectedQuestionIds.size;
+    const badge = document.getElementById('selected-count-badge');
+    const delBtn = document.getElementById('btn-bulk-delete');
+    const delCount = document.getElementById('bulk-delete-count');
+    const selectAllCheck = document.getElementById('select-all-q-checkbox');
+
+    if (delCount) delCount.textContent = count;
+    if (delBtn) delBtn.disabled = count === 0;
+    if (badge) {
+        if (count > 0) {
+            badge.textContent = `${count} selectate`;
+            badge.classList.remove('hidden');
+        } else {
+            badge.classList.add('hidden');
         }
+    }
+    if (selectAllCheck && visibleList) {
+        selectAllCheck.checked = visibleList.length > 0 && visibleList.every(q => window.selectedQuestionIds.has(q.id));
+    }
+}
 
+window.bulkDeleteQuestions = async function () {
+    const ids = Array.from(window.selectedQuestionIds);
+    if (!ids.length) return;
+    if (!confirm(`Ești sigur că vrei să ștergi definitiv cele ${ids.length} întrebări selectate?`)) return;
 
+    await runAdminAction(async () => {
+        const res = await api('deleteQuestions', { ids });
+        window.selectedQuestionIds.clear();
+        await fetchData();
+        showToast(`${res.removed} întrebări au fost șterse definitiv.`, 'success');
+    }, 'Ștergerea în masă necesită autentificare de administrator.');
+};
 
-        // ---------- Setări (categorii + parola de administrator) ----------
-        window.openSettings = async function() {
-            if (!(await requireAdmin('Setările sunt protejate. Autentifică-te ca administrator:'))) return;
-            renderSettingsSubjects();
-            document.getElementById('settings-modal').classList.remove('hidden');
-        };
+window.deleteQuestionDirect = async function (id) {
+    if (!confirm('Sigur vrei să ștergi această întrebare din baza de date?')) return;
+    await runAdminAction(async () => {
+        await api('deleteQuestions', { ids: [id] });
+        window.selectedQuestionIds.delete(id);
+        await fetchData();
+        showToast('Întrebarea a fost ștearsă.', 'success');
+    }, 'Ștergerea întrebării necesită autentificare de administrator.');
+};
 
-        window.closeSettings = function() {
-            document.getElementById("settings-modal").classList.add("hidden");
-        };
+window.editQuestionDirect = async function (id) {
+    if (!await requireAdminAuth('Editarea directă necesită autentificare de administrator.')) return;
+    openQuestionModal(false, id);
+};
 
-        async function saveSubjectsToServer(renames = []) {
-            const res = await adminCall('', 'saveSubjects', { subjects: window.subjectCategories, renames });
-            if (res) await loadAll();
-            return !!res;
-        }
+// =========================================================================
+// 8. MODAL: ADD / EDIT / PROPOSE QUESTION
+// =========================================================================
+let modalOptionsCount = 0;
 
-        window.addSubjectCategory = async function() {
-            const codeInput = document.getElementById('new-category-code');
-            const labelInput = document.getElementById('new-category-label');
-            const yearInput = document.getElementById('new-category-year');
-            const semesterInput = document.getElementById('new-category-semester');
-            if (!codeInput || !labelInput || !yearInput || !semesterInput) return;
+window.openQuestionModal = function (isProposal = true, editId = null, proposalEditId = null) {
+    document.getElementById('question-form').reset();
+    document.getElementById('form-q-id').value = '';
+    document.getElementById('form-target-edit-id').value = '';
+    document.getElementById('form-proposal-id').value = '';
 
-            const code = codeInput.value.trim().toUpperCase().replace(/\s+/g, '_');
-            const label = labelInput.value.trim();
-            const year = Math.max(1, parseInt(yearInput.value, 10) || 1);
-            const semester = ['ALL', '1', '2'].includes(semesterInput.value) ? semesterInput.value : 'ALL';
+    const modalTitle = document.getElementById('modal-title');
+    const submitBtn = document.getElementById('modal-submit-btn');
 
-            if (!code || !label) { showToast('Completează codul și denumirea categoriei!', 'warning'); return; }
-            if (getCategory(code)) { showToast(`Categoria ${code} există deja.`, 'warning'); return; }
+    if (proposalEditId) {
+        const p = window.proposals.find(x => x.id === proposalEditId);
+        if (!p) return;
+        document.getElementById('form-proposal-id').value = p.id;
+        document.getElementById('form-target-edit-id').value = p.targetQuestionId || '';
+        document.getElementById('form-q-year').value = p.year || 1;
+        document.getElementById('form-q-sem').value = p.semester;
+        refreshCategorySelects();
+        document.getElementById('form-q-subject').value = p.subject;
+        document.getElementById('form-q-text').value = p.text;
+        document.getElementById('form-q-explanation').value = p.explanation || '';
+        document.getElementById('form-q-proposal-notes').value = p.proposalNotes || '';
+        modalTitle.innerHTML = '<i class="fa-solid fa-pen-to-square text-amber-400"></i> Editează Propunerea';
+        submitBtn.textContent = 'Actualizează Propunerea';
+        renderModalOptions(p.options);
+    } else if (editId && !isProposal) {
+        const q = window.questions.find(x => x.id === editId);
+        if (!q) return;
+        document.getElementById('form-q-id').value = q.id;
+        document.getElementById('form-q-year').value = q.year || 1;
+        document.getElementById('form-q-sem').value = q.semester;
+        refreshCategorySelects();
+        document.getElementById('form-q-subject').value = q.subject;
+        document.getElementById('form-q-text').value = q.text;
+        document.getElementById('form-q-explanation').value = q.explanation || '';
+        modalTitle.innerHTML = '<i class="fa-solid fa-pen-to-square text-amber-400"></i> Editează Întrebare (Admin)';
+        submitBtn.textContent = 'Salvează Modificarea';
+        renderModalOptions(q.options);
+    } else if (editId && isProposal) {
+        const q = window.questions.find(x => x.id === editId);
+        if (!q) return;
+        document.getElementById('form-target-edit-id').value = q.id;
+        document.getElementById('form-q-year').value = q.year || 1;
+        document.getElementById('form-q-sem').value = q.semester;
+        refreshCategorySelects();
+        document.getElementById('form-q-subject').value = q.subject;
+        document.getElementById('form-q-text').value = q.text;
+        document.getElementById('form-q-explanation').value = q.explanation || '';
+        modalTitle.innerHTML = '<i class="fa-solid fa-lightbulb text-amber-400"></i> Propune Modificare Grilă';
+        submitBtn.textContent = 'Trimite Propunerea de Modificare';
+        renderModalOptions(q.options);
+    } else {
+        document.getElementById('form-q-year').value = '1';
+        document.getElementById('form-q-sem').value = '1';
+        refreshCategorySelects();
+        modalTitle.innerHTML = '<i class="fa-solid fa-lightbulb text-amber-400"></i> Propune Întrebare Nouă';
+        submitBtn.textContent = 'Trimite Propunerea';
+        renderModalOptions([
+            { text: '', correct: true },
+            { text: '', correct: false },
+            { text: '', correct: false }
+        ]);
+    }
 
-            window.subjectCategories = [...window.subjectCategories, { code, label, year, semester }];
-            if (await saveSubjectsToServer()) {
-                codeInput.value = '';
-                labelInput.value = '';
-                renderSettingsSubjects();
-                showToast(`Categoria ${code} a fost adăugată.`, 'success');
-            }
-        };
+    document.getElementById('question-modal').classList.remove('hidden');
+};
 
-        window.deleteSubjectCategory = async function(code) {
-            const category = getCategory(code);
-            if (!category) return;
-            const used = window.questionsBank.filter(q => q.subject === code).length;
-            const warn = used ? `\n\nAtenție: ${used} întrebări folosesc această categorie. Ele rămân în bază, iar categoria reapare cu denumirea egală cu codul.` : '';
-            if (!confirm(`Ștergi categoria „${category.label}” (${code})?${warn}`)) return;
-            window.subjectCategories = window.subjectCategories.filter(item => item.code !== code);
-            if (await saveSubjectsToServer()) {
-                renderSettingsSubjects();
-                showToast(`Categoria ${code} a fost ștearsă.`, 'info');
-            }
-        };
+window.openProposeEditModal = function (id) { openQuestionModal(true, id); };
+window.openEditProposalModal = function (propId) { openQuestionModal(true, null, propId); };
+window.proposeCurrentQuizQuestion = function () {
+    const q = quiz.questions[quiz.currentIndex];
+    if (!q) return;
+    exitQuizFullscreen();
+    openProposeEditModal(q.id);
+};
+window.closeQuestionModal = function () { document.getElementById('question-modal').classList.add('hidden'); };
 
-        window.saveSubjectNames = async function() {
-            const field = (attr, code) => [...document.querySelectorAll(`#settings-subjects-list [data-subject-${attr}]`)]
-                .find(el => el.dataset['subject' + attr[0].toUpperCase() + attr.slice(1)] === code);
-            const oldCategories = window.subjectCategories.map(category => ({ ...category }));
-            const nextCategories = [];
-            const usedCodes = new Set();
+function renderModalOptions(options) {
+    const list = document.getElementById('modal-options-list');
+    list.innerHTML = '';
+    modalOptionsCount = 0;
+    options.forEach(opt => addOptionRowModal(opt.text, opt.correct));
+    updateModalOptionsLabel();
+}
 
-            for (const category of oldCategories) {
-                const code = String(field('code', category.code)?.value ?? category.code).trim().toUpperCase().replace(/\s+/g, '_');
-                const label = String(field('label', category.code)?.value ?? category.label).trim();
-                const year = Math.max(1, parseInt(field('year', category.code)?.value, 10) || category.year || 1);
-                const semValue = field('semester', category.code)?.value;
-                const semester = ['ALL', '1', '2'].includes(semValue) ? semValue : category.semester;
+window.addOptionRowModal = function (text = '', isCorrect = false) {
+    if (modalOptionsCount >= 6) return;
+    const list = document.getElementById('modal-options-list');
+    const rowId = `opt-row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const div = document.createElement('div');
+    div.id = rowId;
+    div.className = 'flex items-center gap-2.5 bg-slate-950 p-2 rounded-xl border border-slate-800';
+    div.innerHTML = `
+        <input type="checkbox" ${isCorrect ? 'checked' : ''} class="opt-correct-check w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0 ml-1" title="Corect">
+        <input type="text" value="${escapeHtml(text)}" required placeholder="Textul opțiunii..." class="opt-text-input flex-1 bg-transparent text-sm text-white placeholder-slate-600 focus:outline-none">
+        <button type="button" onclick="removeOptionRowModal('${rowId}')" class="text-slate-500 hover:text-red-400 p-1.5 transition-colors" title="Elimină">
+            <i class="fa-solid fa-trash-can text-xs"></i>
+        </button>
+    `;
+    list.appendChild(div);
+    modalOptionsCount++;
+    updateModalOptionsLabel();
+};
 
-                if (!code || !label) { showToast('Codul și denumirea tuturor categoriilor trebuie completate.', 'warning'); return; }
-                if (usedCodes.has(code)) { showToast(`Codul ${code} este folosit de mai multe categorii.`, 'warning'); return; }
-                usedCodes.add(code);
-                nextCategories.push({ code, label, year, semester });
-            }
+window.removeOptionRowModal = function (rowId) {
+    if (modalOptionsCount <= 2) return showToast('O întrebare trebuie să aibă minimum 2 variante.', 'error');
+    document.getElementById(rowId)?.remove();
+    modalOptionsCount--;
+    updateModalOptionsLabel();
+};
 
-            const renames = [];
-            oldCategories.forEach((old, i) => {
-                if (old.code !== nextCategories[i].code) renames.push({ from: old.code, to: nextCategories[i].code });
-            });
-            window.subjectCategories = nextCategories;
-            if (await saveSubjectsToServer(renames)) {
-                closeSettings();
-                showToast('Catalogul categoriilor a fost salvat.', 'success');
-            }
-        };
+function updateModalOptionsLabel() {
+    document.getElementById('options-count-label').textContent = `${modalOptionsCount} / 6 opțiuni`;
+    document.getElementById('btn-add-option-modal').disabled = modalOptionsCount >= 6;
+}
 
-        window.resetSubjectNames = async function() {
-            if (!confirm('Revii la catalogul inițial?')) return;
-            window.subjectCategories = getDefaultCategories();
-            if (await saveSubjectsToServer()) {
-                renderSettingsSubjects();
-                showToast("Catalogul inițial a fost restaurat.", "success");
-            }
-        };
+window.saveQuestionForm = async function (event) {
+    event.preventDefault();
+    const directId = document.getElementById('form-q-id').value;
+    const targetEditId = document.getElementById('form-target-edit-id').value;
+    const proposalEditId = document.getElementById('form-proposal-id').value;
 
+    const year = parseInt(document.getElementById('form-q-year').value, 10) || 1;
+    const subject = document.getElementById('form-q-subject').value;
+    const semester = parseInt(document.getElementById('form-q-sem').value, 10);
+    const text = document.getElementById('form-q-text').value.trim();
+    const explanation = document.getElementById('form-q-explanation').value.trim();
+    const proposalNotes = document.getElementById('form-q-proposal-notes').value.trim();
 
+    const rows = document.querySelectorAll('#modal-options-list > div');
+    const options = [];
+    rows.forEach(r => {
+        const t = r.querySelector('.opt-text-input').value.trim();
+        const c = r.querySelector('.opt-correct-check').checked;
+        if (t) options.push({ text: t, correct: c });
+    });
 
-        // ---------- Încărcarea datelor ----------
-        function readCache() {
-            try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (e) { return null; }
-        }
-        function writeCache(data) {
-            try {
-                localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), questions: data.questions, subjects: data.subjects }));
-            } catch (e) { /* bancă prea mare pentru memoria browserului: continuăm fără copie locală */ }
-        }
+    if (options.length < 2) return showToast('Introdu cel puțin 2 variante de răspuns.', 'error');
+    if (!options.some(o => o.correct)) return showToast('Bifează cel puțin o variantă corectă!', 'error');
 
-        // O singură cerere aduce întrebările, propunerile, categoriile și starea de administrator.
-        async function loadAll() {
-            lastLoadAt = Date.now();
-            try {
-                const data = await api('bootstrap');
-                window.questionsBank = data.questions;
-                window.proposalsBank = data.proposals;
-                setSubjects(data.subjects);
-                window.isAdmin = !!data.isAdmin;
-                writeCache(data);
-                updateStatus(true, 'Conectat');
-            } catch (err) {
-                console.error('Încărcare eșuată:', err);
-                const cached = readCache();
-                if (cached && !window.questionsBank.length) {
-                    window.questionsBank = cached.questions || [];
-                    setSubjects(cached.subjects);
-                    updateStatus(false, 'Offline (copie locală)');
-                    showToast('Nu mă pot conecta la server. Folosesc ultima copie salvată pe acest dispozitiv.', 'warning');
-                } else if (!cached) {
-                    updateStatus(false, 'Offline');
-                    showToast(err.message || 'Nu mă pot conecta la server.', 'error');
-                } else {
-                    updateStatus(false, 'Offline (copie locală)');
-                }
-            }
-            renderSubjectSelects();
-            updateAdminUI();
-            updateUIState();
-            updateProposalsUI();
-        }
+    const submitBtn = document.getElementById('modal-submit-btn');
+    submitBtn.disabled = true;
+    const origText = submitBtn.textContent;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i> Se salvează...';
 
-        // Reîmprospătare când te întorci pe pagină după mult timp (fără interogări în fundal).
-        document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && Date.now() - lastLoadAt > 5 * 60 * 1000) loadAll();
-        });
-
-        function updateStatus(online, text) {
-            const dot = document.getElementById('status-dot');
-            const txt = document.getElementById('status-text');
-            if (dot && txt) {
-                txt.textContent = text;
-                dot.className = online ? "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse mr-2" : "w-2.5 h-2.5 rounded-full bg-amber-400 mr-2";
-            }
-        }
-
-        function updateUIState() {
-            const totalBadge = document.getElementById('total-q-badge');
-            if (totalBadge) totalBadge.textContent = window.questionsBank.length;
-            renderQuestionsBank();
-        }
-
-        function updateProposalsUI() {
-            const badge = document.getElementById('total-p-badge');
-            if (badge) badge.textContent = window.proposalsBank.length;
-            renderProposalsList();
-        }
-
-        window.deleteQuestion = async function(qId) {
-            if (!(await requireAdmin("Ștergerea întrebării este protejată. Introduceți parola de administrator:"))) {
-                showToast("Autentificare necesară. Întrebarea NU a fost ștearsă.", "error");
-                return;
-            }
-            if (!confirm("Sigur doriți să ștergeți această întrebare?")) return;
-            const res = await adminCall('', 'deleteQuestions', { ids: [qId] });
-            if (!res) return;
-            window.selectedQuestionIds.delete(qId);
-            await loadAll();
-            showToast("Întrebarea a fost ștearsă.", "info");
-        };
-
-        window.bulkDeleteQuestions = async function() {
-            const count = window.selectedQuestionIds.size;
-            if (count === 0) return;
-            if (!(await requireAdmin(`Ștergerea a ${count} întrebări este protejată. Introduceți parola de administrator:`))) {
-                showToast("Autentificare necesară. Întrebările NU au fost șterse.", "error");
-                return;
-            }
-            if (!confirm(`Sigur doriți să ștergeți ${count} întrebări selectate deodată?`)) return;
-            const ids = Array.from(window.selectedQuestionIds);
-            const res = await adminCall('', 'deleteQuestions', { ids });
-            if (!res) return;
-            window.selectedQuestionIds.clear();
-            await loadAll();
-            showToast(`Au fost șterse ${res.removed} întrebări!`, "success");
-        };
-
-
-        window.toggleSelectQuestion = function(qId, isChecked) {
-            if (isChecked) {
-                window.selectedQuestionIds.add(qId);
-            } else {
-                window.selectedQuestionIds.delete(qId);
-            }
-            updateBulkSelectionUI();
-        };
-
-        window.toggleSelectAllQuestions = function(isChecked) {
-            const filtered = getFilteredQuestions();
-            if (isChecked) {
-                filtered.forEach(q => window.selectedQuestionIds.add(q.id));
-            } else {
-                filtered.forEach(q => window.selectedQuestionIds.delete(q.id));
-            }
-            renderQuestionsBank();
-        };
-
-        function updateBulkSelectionUI() {
-            const count = window.selectedQuestionIds.size;
-            const badge = document.getElementById('selected-count-badge');
-            const deleteBtn = document.getElementById('btn-bulk-delete');
-            const countSpan = document.getElementById('bulk-delete-count');
-            const selectAllBox = document.getElementById('select-all-q-checkbox');
-
-            if (badge) {
-                if (count > 0) {
-                    badge.classList.remove('hidden');
-                    badge.textContent = `${count} selectate`;
-                } else {
-                    badge.classList.add('hidden');
-                }
-            }
-
-            if (deleteBtn && countSpan) {
-                countSpan.textContent = count;
-                deleteBtn.disabled = count === 0;
-            }
-
-            const filtered = getFilteredQuestions();
-            if (selectAllBox && filtered.length > 0) {
-                selectAllBox.checked = filtered.every(q => window.selectedQuestionIds.has(q.id));
-            }
-        }
-
-
-
-        // ---------- Import / Export ----------
-        window.triggerImportJSON = async function() {
-            if (!(await requireAdmin("Importul fișierelor JSON este protejat. Introduceți parola de administrator:"))) {
-                showToast("Autentificare necesară pentru import.", "error");
-                return;
-            }
-            document.getElementById('import-json-input').click();
-        };
-
-        function downloadJSON(data, name) {
-            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = name;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 10000);
-        }
-        const today = () => new Date().toISOString().slice(0, 10);
-
-        // Lista de întrebări, în același format ca fișierul tău (se poate importa înapoi).
-        window.exportJSON = function() {
-            downloadJSON(window.questionsBank.map(({ likes, dislikes, ...rest }) => rest), `quiz_drept_intrebari_${today()}.json`);   // același format ca fișierul tău
-            showToast("Fișierul JSON a fost descărcat cu succes!", "success");
-        };
-
-        // Backup complet: întrebări + propuneri + categorii.
-        window.exportFullBackup = function() {
-            downloadJSON({
-                format: 'quiz-backup-v1',
-                exportedAt: new Date().toISOString(),
-                subjects: window.subjectCategories,
-                questions: window.questionsBank,
-                proposals: window.proposalsBank
-            }, `quiz_drept_backup_complet_${today()}.json`);
-            showToast("Backup-ul complet a fost descărcat.", "success");
-        };
-
-        window.importJSON = function(event) {
-            const file = event.target.files[0];
-            event.target.value = '';
-            if (!file) return;
-
-            const reader = new FileReader();
-            reader.onload = async function(e) {
-                let payload;
-                try {
-                    const parsed = JSON.parse(e.target.result);
-                    if (Array.isArray(parsed)) payload = { questions: parsed };
-                    else if (parsed && Array.isArray(parsed.questions)) payload = { questions: parsed.questions, proposals: parsed.proposals, subjects: parsed.subjects };
-                    else throw new Error("Format invalid.");
-                } catch (err) {
-                    showToast("Eroare la citirea fișierului JSON. Asigurați-vă că formatul este corect.", "error");
-                    return;
-                }
-                const res = await adminCall('', 'importData', payload);
-                if (!res) return;
-                await loadAll();
-                const extra = [];
-                if (res.updated) extra.push(`${res.updated} actualizate`);
-                if (res.skipped) extra.push(`${res.skipped} sărite (invalide)`);
-                if (res.proposals) extra.push(`${res.proposals} propuneri`);
-                showToast(`Import reușit: ${res.added} întrebări noi${extra.length ? ', ' + extra.join(', ') : ''}.`, res.skipped ? 'warning' : 'success');
-            };
-            reader.readAsText(file);
-        };
-
-
-
-        window.showToast = function(msg, type = "info") {
-            const container = document.getElementById('toast-container');
-            if (!container) return;
-            const toast = document.createElement('div');
-
-            let bgClass = "bg-slate-800 text-slate-100 border-slate-700";
-            if (type === "success") bgClass = "bg-emerald-900 border-emerald-700 text-emerald-200";
-            if (type === "warning") bgClass = "bg-amber-900 border-amber-700 text-amber-200";
-            if (type === "error") bgClass = "bg-red-900 border-red-700 text-red-200 shadow-2xl ring-2 ring-red-500/50";
-
-            toast.className = `p-4 rounded-xl border shadow-xl text-xs sm:text-sm font-medium flex items-center justify-between gap-3 transform transition-all duration-300 translate-x-10 opacity-0 ${bgClass}`;
-            const body = document.createElement('div');
-            body.className = 'flex items-center gap-2';
-            if (type === 'error') {
-                const icon = document.createElement('i');
-                icon.className = 'fa-solid fa-triangle-exclamation text-red-400 text-base';
-                body.appendChild(icon);
-            }
-            const span = document.createElement('span');
-            span.textContent = msg;               // text simplu: nimic din mesaj nu e interpretat ca HTML
-            body.appendChild(span);
-            const close = document.createElement('button');
-            close.className = 'text-slate-400 hover:text-white p-1';
-            close.innerHTML = '<i class="fa-solid fa-xmark"></i>';
-            close.onclick = () => toast.remove();
-            toast.append(body, close);
-            container.appendChild(toast);
-
-            setTimeout(() => toast.classList.remove('translate-x-10', 'opacity-0'), 10);
-            setTimeout(() => {
-                toast.classList.add('opacity-0');
-                setTimeout(() => toast.remove(), 300);
-            }, 5000);
-        };
-
-        window.switchTab = function(tabName) {
-            if (fsOpen && tabName !== 'quiz-active') exitQuizFullscreen();
-            const tabs = ['quiz-setup', 'quiz-active', 'quiz-results', 'questions-bank', 'proposals', 'backup', 'stats'];
-            tabs.forEach(t => {
-                const el = document.getElementById(`tab-${t}`);
-                if (el) el.classList.add('hidden');
-                const navBtn = document.getElementById(`nav-${t}`);
-                if (navBtn) {
-                    navBtn.className = NAV_IDLE;
+    try {
+        if (directId) {
+            await runAdminAction(async () => {
+                await api('saveQuestion', { question: { id: directId, year, subject, semester, text, explanation, options } });
+                closeQuestionModal();
+                await fetchData();
+                showToast('Întrebarea a fost actualizată în baza de date.', 'success');
+            }, 'Salvarea editării directe necesită autentificare de administrator.');
+        } else {
+            await api('saveProposal', {
+                proposal: {
+                    id: proposalEditId || undefined,
+                    targetQuestionId: targetEditId || null,
+                    year, subject, semester, text, explanation, options, proposalNotes
                 }
             });
-
-            const activeEl = document.getElementById(`tab-${tabName}`);
-            if (activeEl) activeEl.classList.remove('hidden');
-
-            const activeNavBtn = document.getElementById(`nav-${tabName}`);
-            if (activeNavBtn) {
-                activeNavBtn.className = NAV_ACTIVE;
-                if (activeNavBtn.scrollIntoView) activeNavBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-            }
-
-            if (tabName === 'questions-bank') renderQuestionsBank();
-            if (tabName === 'proposals') renderProposalsList();
-            if (tabName === 'stats') renderStats();
-            window.scrollTo({ top: 0 });
-        };
-
-
-
-        // ---------- Sesiunea de quiz ----------
-        let fsOpen = false;
-
-        // Câte întrebări din fiecare materie. `codes` în ordinea bifării; choices[cod]: 'all' | număr | lipsă (automat).
-        // Automat = restul din total se împarte egal; dacă nu se împarte exact, surplusul merge la primele materii bifate (câte 1).
-        // O materie cu mai puține întrebări decât partea ei dă câte are (fără repetări), iar diferența nu se mută în altă materie.
-        function planAllocation(codes, available, choices, total) {
-            const alloc = {};
-            const explicit = new Set();
-            let requested = 0;
-            for (const code of codes) {
-                const avail = available[code] || 0;
-                const choice = choices[code];
-                if (choice === 'all') { alloc[code] = avail; explicit.add(code); requested += avail; }
-                else if (Number.isInteger(choice) && choice > 0) { alloc[code] = Math.min(choice, avail); explicit.add(code); requested += choice; }
-            }
-            const autos = codes.filter(code => !explicit.has(code));
-            if (autos.length) {
-                if (!total) {
-                    autos.forEach(code => { alloc[code] = available[code] || 0; });
-                } else {
-                    const remaining = Math.max(0, total - requested);
-                    const base = Math.floor(remaining / autos.length);
-                    const extra = remaining % autos.length;
-                    autos.forEach((code, i) => { alloc[code] = Math.min(base + (i < extra ? 1 : 0), available[code] || 0); });
-                }
-            }
-            return { alloc, explicit, total: codes.reduce((n, code) => n + (alloc[code] || 0), 0) };
+            closeQuestionModal();
+            await fetchData();
+            showToast(proposalEditId ? 'Propunerea a fost actualizată.' : 'Propunerea a fost trimisă spre aprobare!', 'success');
         }
+    } catch (err) {
+        showToast(err.message || 'Eroare la salvare!', 'error');
+    } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+    }
+};
 
-        // Aceeași grilă introdusă de două ori (același text și aceleași variante) intră o singură dată.
-        function dedupeQuestions(list) {
-            const seen = new Set();
-            return list.filter(q => {
-                const key = q.text.trim().toLowerCase().replace(/\s+/g, ' ') + '|' + q.options.map(o => o.text.trim().toLowerCase()).sort().join('~');
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-            });
+// =========================================================================
+// 9. PROPUNERI & VOTURI
+// =========================================================================
+window.renderProposalsList = function () {
+    const container = document.getElementById('proposals-list-container');
+    if (!container) return;
+
+    const search = (document.getElementById('proposals-search')?.value || '').toLowerCase().trim();
+    const filtered = window.proposals.filter(p => {
+        if (!search) return true;
+        return p.text.toLowerCase().includes(search) ||
+            (p.explanation && p.explanation.toLowerCase().includes(search)) ||
+            (p.proposalNotes && p.proposalNotes.toLowerCase().includes(search));
+    });
+
+    if (!filtered.length) {
+        container.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-10 rounded-2xl text-center space-y-3">
+            <i class="fa-solid fa-check-double text-4xl text-emerald-500/50"></i>
+            <p class="text-slate-400">Nu există propuneri în așteptare.</p>
+        </div>`;
+        return;
+    }
+
+    const voted = JSON.parse(localStorage.getItem('quiz_voted_proposals') || '{}');
+
+    container.innerHTML = filtered.map(p => {
+        const isEdit = p.type === 'EDIT';
+        const hasVoted = !!voted[p.id];
+        const optsHtml = p.options.map((o, idx) => `
+            <div class="flex items-start gap-2 text-xs sm:text-sm ${o.correct ? 'text-emerald-400 font-semibold' : 'text-slate-400'}">
+                <span class="w-5 h-5 rounded ${o.correct ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-800 text-slate-500'} flex items-center justify-center font-bold text-[10px] shrink-0 mt-0.5">${String.fromCharCode(65 + idx)}</span>
+                <span class="flex-1">${escapeHtml(o.text)}</span>
+            </div>
+        `).join('');
+
+        return `
+        <div class="bg-slate-900 border ${isEdit ? 'border-amber-500/40' : 'border-slate-800'} rounded-2xl p-4 sm:p-6 space-y-4 shadow-xl">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2.5 py-0.5 rounded-md text-xs font-bold ${isEdit ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'}">
+                        ${isEdit ? 'MODIFICARE' : 'ÎNTREBARE NOUĂ'}
+                    </span>
+                    <span class="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-800 text-slate-300">${escapeHtml(window.SUBJECT_LABELS[p.subject] || p.subject)} · An ${p.year || 1} · Sem ${p.semester}</span>
+                </div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <button onclick="voteProposal('${escapeHtml(p.id)}', 'LIKE')" ${hasVoted ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border transition-colors ${voted[p.id] === 'LIKE' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'} disabled:opacity-60">
+                        <i class="fa-solid fa-thumbs-up"></i> ${p.likes || 0}
+                    </button>
+                    <button onclick="voteProposal('${escapeHtml(p.id)}', 'DISLIKE')" ${hasVoted ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border transition-colors ${voted[p.id] === 'DISLIKE' ? 'bg-red-500/20 border-red-500 text-red-300' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'} disabled:opacity-60">
+                        <i class="fa-solid fa-thumbs-down"></i> ${p.dislikes || 0}
+                    </button>
+                    <button onclick="openEditProposalModal('${escapeHtml(p.id)}')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs" title="Editează propunerea">
+                        <i class="fa-solid fa-pen"></i>
+                    </button>
+                    <button onclick="approveProposal('${escapeHtml(p.id)}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs flex items-center gap-1 transition-all">
+                        <i class="fa-solid fa-check"></i> Aprobă
+                    </button>
+                    <button onclick="rejectProposal('${escapeHtml(p.id)}')" class="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 font-semibold text-xs flex items-center gap-1 transition-all">
+                        <i class="fa-solid fa-xmark"></i> Respinge
+                    </button>
+                </div>
+            </div>
+
+            ${p.proposalNotes ? `
+            <div class="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-xs text-amber-200 flex items-start gap-2">
+                <i class="fa-solid fa-note-sticky text-amber-400 mt-0.5 shrink-0"></i>
+                <div><strong>Notițe propunere:</strong> ${escapeHtml(p.proposalNotes)}</div>
+            </div>` : ''}
+
+            <p class="text-sm sm:text-base font-semibold text-white leading-relaxed">${escapeHtml(p.text)}</p>
+            <div class="space-y-1.5 pl-1">${optsHtml}</div>
+            ${p.explanation ? `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-xs text-slate-400 italic">${escapeHtml(p.explanation)}</div>` : ''}
+        </div>
+        `;
+    }).join('');
+};
+
+window.voteProposal = async function (propId, voteType) {
+    const voted = JSON.parse(localStorage.getItem('quiz_voted_proposals') || '{}');
+    if (voted[propId]) return showToast('Ai votat deja această propunere!', 'info');
+    try {
+        const res = await api('voteProposal', { id: propId, vote: voteType });
+        voted[propId] = voteType;
+        localStorage.setItem('quiz_voted_proposals', JSON.stringify(voted));
+        const p = window.proposals.find(x => x.id === propId);
+        if (p) { p.likes = res.likes; p.dislikes = res.dislikes; }
+        renderProposalsList();
+        showToast('Vot înregistrat!', 'success');
+    } catch (err) {
+        showToast(err.message || 'Eroare la vot.', 'error');
+    }
+};
+
+window.approveProposal = async function (propId) {
+    if (!confirm('Aprobi această propunere și o introduci în baza principală?')) return;
+    await runAdminAction(async () => {
+        await api('approveProposal', { id: propId });
+        await fetchData();
+        showToast('Propunerea a fost aprobată și adăugată în bază!', 'success');
+    }, 'Aprobarea propunerilor necesită autentificare de administrator.');
+};
+
+window.rejectProposal = async function (propId) {
+    if (!confirm('Respingi și ștergi această propunere?')) return;
+    await runAdminAction(async () => {
+        await api('rejectProposal', { id: propId });
+        await fetchData();
+        showToast('Propunerea a fost respinsă.', 'info');
+    }, 'Respingerea propunerilor necesită autentificare de administrator.');
+};
+
+// =========================================================================
+// 10. EXPORT & IMPORT JSON
+// =========================================================================
+function downloadJsonFile(data, filename) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
+window.exportJSON = function () {
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadJsonFile(window.questions, `quiz-drept-intrebari-${stamp}.json`);
+    showToast(`Exportate ${window.questions.length} întrebări.`, 'success');
+};
+
+window.exportFullBackup = function () {
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadJsonFile({
+        exportedAt: new Date().toISOString(),
+        subjects: window.SUBJECT_CATALOG,
+        questions: window.questions,
+        proposals: window.proposals,
+    }, `quiz-drept-backup-${stamp}.json`);
+    showToast('Backup complet descărcat.', 'success');
+};
+
+window.triggerImportJSON = async function () {
+    if (!await requireAdminAuth('Importul de fișiere JSON necesită autentificare de administrator.')) return;
+    const input = document.getElementById('import-json-input');
+    input.value = '';
+    input.click();
+};
+
+window.importJSON = function (event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        let parsed;
+        try { parsed = JSON.parse(e.target.result); } catch {
+            return showToast('Fișierul selectat nu este un JSON valid!', 'error');
         }
-
-        function poolFor(cfg) {
-            const subjects = new Set(cfg.subjects || []);
-            let pool = window.questionsBank.filter(q => subjects.has(q.subject));
-            pool = pool.filter(q => String(q.year || 1) === String(cfg.year));
-            if (cfg.semester !== 'ALL') pool = pool.filter(q => String(q.semester) === String(cfg.semester));
-            return dedupeQuestions(pool);
+        const payload = Array.isArray(parsed)
+            ? { questions: parsed }
+            : { questions: parsed?.questions, proposals: parsed?.proposals, subjects: parsed?.subjects };
+        if (!Array.isArray(payload.questions)) {
+            return showToast('JSON-ul nu conține o listă de întrebări.', 'error');
         }
+        await runAdminAction(async () => {
+            showToast('Se importă în baza de date...', 'info');
+            const res = await api('importData', payload);
+            await fetchData();
+            const parts = [`${res.added} adăugate`, `${res.updated} actualizate`];
+            if (res.skipped) parts.push(`${res.skipped} ignorate`);
+            if (res.proposals) parts.push(`${res.proposals} propuneri`);
+            showToast(`Import finalizat: ${parts.join(', ')}.`, 'success');
+        }, 'Importul necesită autentificare de administrator.');
+    };
+    reader.readAsText(file);
+};
 
-        // ----- progres: prin câte întrebări ai trecut (pe acest dispozitiv) -----
-        const PROGRESS_KEY = 'quiz_progress_v1';
-        function loadProgress() {
-            try {
-                const p = JSON.parse(localStorage.getItem(PROGRESS_KEY) || 'null');
-                if (p && p.v === 1) return p;
-            } catch (e) { /* progres corupt: pornim de la zero */ }
-            return { v: 1, counts: {}, passes: {} };
+// =========================================================================
+// 11. PROGRES PE ÎNTREBĂRI, MARCAJE, VOTURI & STATISTICI (SRS LEITNER)
+// =========================================================================
+const PROGRESS_KEY = 'quiz_progress_v1';
+const STATS_KEY = 'quiz_stats_v1';
+const BOOKMARKS_KEY = 'quiz_bookmarks_v1';
+const QVOTES_KEY = 'quiz_qvotes';
+const SRS_INTERVALS_DAYS = [0, 1, 3, 7, 14, 30];
+
+function readLocalProgress() {
+    try {
+        const p = JSON.parse(localStorage.getItem(PROGRESS_KEY));
+        if (p && p.counts) return { v: 1, counts: p.counts, passes: p.passes || {}, inflight: Array.isArray(p.inflight) ? p.inflight : [] };
+    } catch { }
+    return { v: 1, counts: {}, passes: {}, inflight: [] };
+}
+
+function loadProgress() {
+    if (window.currentUser) return window.userState.progress;
+    return readLocalProgress();
+}
+
+function saveProgress(p) {
+    if (window.currentUser) {
+        window.userState.progress = p;
+        scheduleUserSync();
+        return;
+    }
+    try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(p)); } catch { }
+}
+
+function readLocalStats() {
+    try {
+        const s = JSON.parse(localStorage.getItem(STATS_KEY));
+        if (s && s.sessions && s.questions && s.subjects) return s;
+    } catch { }
+    return { v: 1, sessions: [], questions: {}, subjects: {} };
+}
+
+function loadStats() {
+    if (window.currentUser) return window.userState.stats;
+    return readLocalStats();
+}
+
+function saveStats(s) {
+    if (window.currentUser) {
+        window.userState.stats = s;
+        scheduleUserSync();
+        return;
+    }
+    try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch { }
+}
+
+function readLocalBookmarks() {
+    try {
+        const arr = JSON.parse(localStorage.getItem(BOOKMARKS_KEY));
+        if (Array.isArray(arr)) return new Set(arr);
+    } catch { }
+    return new Set();
+}
+
+function loadBookmarks() {
+    if (window.currentUser) return new Set(window.userState.bookmarks || []);
+    return readLocalBookmarks();
+}
+
+function saveBookmarks(set) {
+    const arr = [...set].slice(0, 5000);
+    if (window.currentUser) {
+        window.userState.bookmarks = arr;
+        scheduleUserSync();
+        return;
+    }
+    try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(arr)); } catch { }
+}
+
+function subjectProgressInfo(code, year, sem, prog) {
+    const qs = getCfgAvailableQuestions(year, sem, new Set([code]));
+    if (!qs.length) return { done: 0, total: 0, passes: prog.passes[code] || 0 };
+    const counts = qs.map(q => prog.counts[q.id] || 0);
+    const floor = Math.min(...counts);
+    return { done: counts.filter(c => c > floor).length, total: qs.length, passes: prog.passes[code] || floor };
+}
+
+function countUnseenIn(pool, prog) {
+    if (!pool.length) return 0;
+    const floor = Math.min(...pool.map(q => prog.counts[q.id] || 0));
+    return pool.filter(q => (prog.counts[q.id] || 0) === floor).length;
+}
+
+function drawLeastSeen(pool, limit, shuffle) {
+    const prog = loadProgress();
+    const inflight = new Set(prog.inflight || []);
+    const byCount = new Map();
+    pool.forEach(q => {
+        const c = (prog.counts[q.id] || 0) + (inflight.has(q.id) ? 0.5 : 0);
+        if (!byCount.has(c)) byCount.set(c, []);
+        byCount.get(c).push(q);
+    });
+    const out = [];
+    for (const c of [...byCount.keys()].sort((a, b) => a - b)) {
+        const group = byCount.get(c);
+        if (shuffle) shuffleArray(group);
+        for (const q of group) {
+            out.push(q);
+            if (out.length >= limit) break;
         }
-        function saveProgress(p) {
-            try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(p)); } catch (e) { /* memorie plină */ }
+        if (out.length >= limit) break;
+    }
+    if (shuffle) shuffleArray(out);
+    return out;
+}
+
+function markInflight(list) {
+    const prog = loadProgress();
+    const s = new Set(prog.inflight || []);
+    list.forEach(q => s.add(q.id));
+    prog.inflight = [...s];
+    saveProgress(prog);
+}
+
+// Logică rafinată pentru „greșite” și SRS (Leitner):
+// - dacă ultima dată ai greșit-o -> reintră imediat în „greșite”
+// - dacă ai 2 răspunsuri corecte la rând -> iese din „greșite”
+function isTroublesome(e) {
+    if (!e || !e.w) return false;
+    if (e.lastWrong === true) return true;
+    if ((e.streak || 0) >= 2) return false;
+    return e.w >= (e.s - e.w);
+}
+
+function isDueSRS(e, now = Date.now()) {
+    if (!e || !e.s) return false;
+    if (typeof e.due === 'number' && e.due > 0) return e.due <= now;
+    if (isTroublesome(e)) return true;
+    return (e.t || 0) + 3 * 86400000 <= now;
+}
+
+function recordAnswer(q, isCorrect, cfg) {
+    const now = Date.now();
+    const s = loadStats();
+    const entry = s.questions[q.id] || { s: 0, w: 0, t: 0, box: 0, due: 0, streak: 0, lastWrong: false };
+    entry.s = (entry.s || 0) + 1;
+    entry.t = now;
+
+    if (isCorrect) {
+        entry.streak = (entry.streak || 0) + 1;
+        entry.lastWrong = false;
+        entry.box = Math.min(5, (entry.box || 0) + 1);
+        entry.due = now + SRS_INTERVALS_DAYS[entry.box] * 86400000;
+    } else {
+        entry.w = (entry.w || 0) + 1;
+        entry.streak = 0;
+        entry.lastWrong = true;
+        entry.box = 0;
+        entry.due = now; // scadentă imediat pentru revizuire
+    }
+    s.questions[q.id] = entry;
+
+    const sub = s.subjects[q.subject] || { s: 0, c: 0 };
+    sub.s++;
+    if (isCorrect) sub.c++;
+    s.subjects[q.subject] = sub;
+    saveStats(s);
+
+    if (cfg && cfg.noCycle) return;
+    const prog = loadProgress();
+    const subjQs = window.questions.filter(x => x.subject === q.subject);
+    const beforeFloor = subjQs.length ? Math.min(...subjQs.map(x => prog.counts[x.id] || 0)) : 0;
+    prog.counts[q.id] = (prog.counts[q.id] || 0) + 1;
+    prog.inflight = (prog.inflight || []).filter(id => id !== q.id);
+    const afterFloor = subjQs.length ? Math.min(...subjQs.map(x => prog.counts[x.id] || 0)) : 0;
+    if (subjQs.length && afterFloor > beforeFloor) prog.passes[q.subject] = afterFloor;
+    saveProgress(prog);
+}
+
+function recordSession(qState) {
+    const s = loadStats();
+    const entry = {
+        t: Date.now(),
+        total: qState.questions.length,
+        correct: qState.scoreCorrect,
+        label: qState.cfg?.label || '',
+        mode: qState.mode === 'exam' ? 'exam' : 'practice',
+    };
+    if (qState.mode === 'exam' && qState.examElapsedSec) entry.durationSec = qState.examElapsedSec;
+    s.sessions.push(entry);
+    if (s.sessions.length > 200) s.sessions = s.sessions.slice(-200);
+    saveStats(s);
+}
+
+// ---------- Marcaje personale (Bookmark) ----------
+function renderCurrentQuestionBookmark() {
+    const q = quiz.questions[quiz.currentIndex];
+    const btn = document.getElementById('btn-bookmark');
+    if (!q || !btn) return;
+    const isBm = loadBookmarks().has(q.id);
+    btn.setAttribute('aria-pressed', String(isBm));
+    btn.className = `px-2 py-1 rounded-lg transition-colors ${isBm ? 'text-sky-400' : 'text-slate-500 hover:text-sky-300'}`;
+    btn.innerHTML = `<i class="${isBm ? 'fa-solid' : 'fa-regular'} fa-bookmark"></i>`;
+}
+
+window.toggleCurrentQuestionBookmark = function () {
+    const q = quiz.questions[quiz.currentIndex];
+    if (!q) return;
+    toggleBookmark(q.id);
+};
+
+window.toggleBookmark = function (qId) {
+    const bms = loadBookmarks();
+    const nowBm = !bms.has(qId);
+    if (nowBm) bms.add(qId); else bms.delete(qId);
+    saveBookmarks(bms);
+
+    renderCurrentQuestionBookmark();
+    document.querySelectorAll(`[data-qbm="${CSS.escape(qId)}"]`).forEach(btn => {
+        btn.className = `${nowBm ? 'bg-sky-500/20 border-sky-500/50 text-sky-300' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-sky-300'} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1`;
+        btn.innerHTML = `<i class="${nowBm ? 'fa-solid' : 'fa-regular'} fa-bookmark"></i>`;
+    });
+    renderQuickStudyBar();
+    showToast(nowBm ? 'Întrebare marcată (salvată la capcane).' : 'Marcaj eliminat.', 'info');
+    if (document.getElementById('bank-maint-filter')?.value === 'BOOKMARKED' && !document.getElementById('tab-questions-bank').classList.contains('hidden')) {
+        renderQuestionsBank();
+    }
+};
+
+// ---------- Voturi pe întrebări (Quiz + Bază Întrebări) ----------
+const loadQVotes = () => { try { return JSON.parse(localStorage.getItem(QVOTES_KEY)) || {}; } catch { return {}; } };
+
+function renderCurrentQuestionVotes() {
+    const q = quiz.questions[quiz.currentIndex];
+    const likeBtn = document.getElementById('btn-like');
+    const dislikeBtn = document.getElementById('btn-dislike');
+    if (!q || !likeBtn || !dislikeBtn) return;
+    const my = loadQVotes()[q.id] || 'NONE';
+    const setBtn = (btn, on, onCls, icon) => {
+        btn.setAttribute('aria-pressed', String(on));
+        btn.className = `px-2 py-1 rounded-lg transition-colors flex items-center gap-1 ${on ? onCls : 'text-slate-500 hover:text-slate-300'}`;
+        btn.querySelector('i').className = `${on ? 'fa-solid' : 'fa-regular'} ${icon}`;
+    };
+    setBtn(likeBtn, my === 'LIKE', 'text-emerald-400', 'fa-thumbs-up');
+    setBtn(dislikeBtn, my === 'DISLIKE', 'text-red-400', 'fa-thumbs-down');
+    document.getElementById('like-count').textContent = q.likes || 0;
+    document.getElementById('dislike-count').textContent = q.dislikes || 0;
+}
+
+window.voteCurrentQuestion = function (vote) {
+    const q = quiz.questions[quiz.currentIndex];
+    if (!q) return;
+    voteQuestionById(q.id, vote);
+};
+
+window.voteQuestionById = async function (qId, vote) {
+    const q = window.questions.find(x => x.id === qId);
+    if (!q) return;
+    const qv = loadQVotes();
+    const prev = qv[qId] || 'NONE';
+    const next = prev === vote ? 'NONE' : vote;
+    try {
+        const res = await api('voteQuestion', { id: qId, vote: next, prev });
+        if (next === 'NONE') delete qv[qId]; else qv[qId] = next;
+        try { localStorage.setItem(QVOTES_KEY, JSON.stringify(qv)); } catch { }
+        q.likes = res.likes;
+        q.dislikes = res.dislikes;
+        const activeQ = quiz.questions.find(x => x.id === qId);
+        if (activeQ) { activeQ.likes = res.likes; activeQ.dislikes = res.dislikes; }
+        renderCurrentQuestionVotes();
+
+        // Actualizează cardul din Baza Întrebări pe loc
+        const likeBtn = document.querySelector(`[data-qvote-like="${CSS.escape(qId)}"]`);
+        const dislikeBtn = document.querySelector(`[data-qvote-dislike="${CSS.escape(qId)}"]`);
+        if (likeBtn) {
+            likeBtn.className = `${next === 'LIKE' ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-emerald-300'} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1`;
+            likeBtn.innerHTML = `<i class="${next === 'LIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-up"></i> <span>${res.likes}</span>`;
         }
-
-        // Întrebările la care ai răspuns cel mai de puține ori vin primele (cele noi au 0, deci intră imediat), aleatoriu între ele.
-        // Când toate au fost parcurse, trecerea următoare începe de la capăt. O întrebare apare a doua oară abia după ce toate au apărut o dată.
-        function drawLeastSeen(pool, k) {
-            if (k <= 0) return [];
-            const progress = loadProgress();
-            const counts = progress.counts;
-            const cnt = q => counts[q.id] || 0;
-            const min = pool.length ? Math.min(...pool.map(cnt)) : 0;
-            // Întrebările rămase nefolosite dintr-o sesiune părăsită se reiau primele (dacă n-au fost parcurse între timp).
-            const inflight = new Set(progress.inflight || []);
-            const out = shuffleArray(pool.filter(q => inflight.has(q.id) && cnt(q) === min)).slice(0, k);
-            if (out.length >= k) return out;
-            const taken = new Set(out.map(q => q.id));
-            const buckets = new Map();
-            for (const q of pool) {
-                if (taken.has(q.id)) continue;
-                const c = cnt(q);
-                if (!buckets.has(c)) buckets.set(c, []);
-                buckets.get(c).push(q);
-            }
-            for (const c of [...buckets.keys()].sort((x, y) => x - y)) {
-                for (const q of shuffleArray(buckets.get(c))) {
-                    if (out.length >= k) return out;
-                    out.push(q);
-                }
-            }
-            return out;
+        if (dislikeBtn) {
+            dislikeBtn.className = `${next === 'DISLIKE' ? 'bg-red-500/20 border-red-500/50 text-red-300' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-red-300'} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1`;
+            dislikeBtn.innerHTML = `<i class="${next === 'DISLIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-down"></i> <span>${res.dislikes}</span>`;
         }
+    } catch (err) {
+        showToast(err.message || 'Nu am putut înregistra votul.', 'error');
+    }
+};
 
-        function buildSessionList(cfg) {
-            const codes = cfg.subjects || [];
-            const pools = {};
-            const available = {};
-            for (const code of codes) {
-                pools[code] = poolFor({ ...cfg, subjects: [code] });
-                available[code] = pools[code].length;
-            }
-            const total = cfg.count === 'ALL' ? 0 : parseInt(cfg.count, 10) || 0;
-            const plan = planAllocation(codes, available, cfg.choices || {}, total);
-            let list = [];
-            for (const code of codes) list.push(...drawLeastSeen(pools[code], plan.alloc[code] || 0));
-            if (cfg.shuffleQ) list = shuffleArray(list);
-            else {                                                       // fără amestecare: ordinea din bază
-                const order = new Map(window.questionsBank.map((q, i) => [q.id, i]));
-                list.sort((x, y) => order.get(x.id) - order.get(y.id));
-            }
-            return { list, plan };
-        }
+// ---------- Statistici & Reset cu Pop-up + Backup 24h ----------
+function formatRemainingMs(ms) {
+    const mins = Math.max(1, Math.floor(ms / 60000));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return h > 0 ? `${h}h ${m}m` : `${m} min`;
+}
 
-        function subjectProgress(code, progress) {
-            const universe = dedupeQuestions(window.questionsBank.filter(q => q.subject === code));
-            const n = universe.length;
-            if (!n) return { n: 0, passes: 0, current: 0 };
-            const counts = universe.map(q => progress.counts[q.id] || 0);
-            const min = Math.min(...counts);
-            return {
-                n,
-                passes: Math.max(progress.passes[code] || 0, min),        // trecerile complete nu scad când se adaugă întrebări noi
-                current: counts.filter(c => c > min).length               // câte au fost parcurse în trecerea curentă
-            };
-        }
+function renderStats() {
+    const box = document.getElementById('stats-content');
+    if (!box) return;
+    const s = loadStats();
+    const prog = loadProgress();
+    const bms = loadBookmarks();
+    const now = Date.now();
+    const byId = new Map(window.questions.map(q => [q.id, q]));
 
-        // Pornește sesiunea cu lista deja aleasă; ordinea variantelor e amestecată de fiecare dată.
-        function beginQuiz(list, cfg) {
-            const prepared = list.map(q => {
-                let opts = q.options.map((opt, idx) => ({ ...opt, originalIdx: idx }));
-                if (cfg.shuffleO) opts = shuffleArray(opts);
-                return { ...q, preparedOptions: opts };
-            });
-            if (!cfg.noCycle) {                                   // ține minte ce s-a tras, ca restul nefolosit să fie reluat
-                const p = loadProgress();
-                p.inflight = [...new Set([...(p.inflight || []), ...list.map(q => q.id)])].slice(-3000);
-                saveProgress(p);
-            }
-            window.currentQuiz = {
-                questions: prepared, currentIndex: 0, scoreCorrect: 0, scoreWrong: 0,
-                userAnswers: {}, answered: false, log: [], cfg
-            };
-            switchTab('quiz-active');
-            renderCurrentQuestion();
-        }
+    // Banner backup 24h (dacă există pe server și nu a expirat)
+    const banner = document.getElementById('stats-backup-banner');
+    const bannerTxt = document.getElementById('stats-backup-text');
+    if (banner && window.currentUser?.backupExpiresAt && window.currentUser.backupExpiresAt > now) {
+        const rem = formatRemainingMs(window.currentUser.backupExpiresAt - now);
+        bannerTxt.textContent = `Ai un backup al statisticilor șterse, disponibil încă ${rem}. Dacă nu îl restaurezi în 24h, se șterge definitiv.`;
+        banner.classList.remove('hidden');
+    } else if (banner) {
+        banner.classList.add('hidden');
+    }
 
-        function readQuizConfig() {
-            return {
-                subjects: selectedCfgSubjects(),
-                choices: { ...window.cfgChoices },
-                year: document.getElementById('cfg-year').value,
-                semester: document.getElementById('cfg-semester').value,
-                count: document.getElementById('cfg-count').value,
-                shuffleQ: document.getElementById('cfg-shuffle-questions').checked,
-                shuffleO: document.getElementById('cfg-shuffle-options').checked
-            };
-        }
+    const totalAns = Object.values(s.subjects).reduce((a, b) => a + b.s, 0);
+    const totalCor = Object.values(s.subjects).reduce((a, b) => a + b.c, 0);
+    const overallPct = totalAns ? Math.round((totalCor / totalAns) * 100) : 0;
 
-        window.startQuiz = function() {
-            const cfg = readQuizConfig();
-            if (!cfg.subjects.length) {
-                showToast("Bifează cel puțin o materie pentru sesiune.", "warning");
-                return;
-            }
-            const { list, plan } = buildSessionList(cfg);
-            if (list.length === 0) {
-                showToast("Nu există întrebări disponibile pentru filtrele selectate!", "warning");
-                return;
-            }
-            lastQuizConfig = cfg;
-            beginQuiz(list, cfg);
-            const wanted = cfg.count === 'ALL' ? 0 : parseInt(cfg.count, 10);
-            if (plan.explicit.size !== cfg.subjects.length && wanted && list.length < wanted) {
-                showToast(`Sesiunea are ${list.length} întrebări (câte sunt în materiile alese), fără repetări.`, "info");
-            }
-        };
+    const wrongList = Object.entries(s.questions)
+        .filter(([id, e]) => byId.has(id) && isTroublesome(e))
+        .sort((a, b) => b[1].w - a[1].w || b[1].t - a[1].t);
 
-        // Aceeași configurare, cu alte întrebări (cele neparcurse încă) și variantele amestecate din nou.
-        window.restartSession = function() {
-            const cfg = lastQuizConfig;
-            const { list } = cfg ? buildSessionList(cfg) : { list: [] };
-            if (!list.length) { switchTab('quiz-setup'); return; }
-            beginQuiz(list, cfg);
-        };
+    const dueList = Object.entries(s.questions)
+        .filter(([id, e]) => byId.has(id) && isDueSRS(e, now));
 
-        // Doar întrebările la care s-a greșit în sesiunea tocmai terminată (nu schimbă trecerea prin bancă).
-        window.repeatMissed = function() {
-            const quiz = window.currentQuiz;
-            const missedIds = new Set(quiz.log.filter(x => !x.correct).map(x => x.id));
-            const pool = quiz.questions.filter(q => missedIds.has(q.id));
-            if (!pool.length) return;
-            beginQuiz(shuffleArray(pool), { ...(quiz.cfg || {}), label: 'Întrebări greșite', noCycle: true, count: 'ALL', shuffleQ: true, shuffleO: true });
-        };
+    const bmCount = [...bms].filter(id => byId.has(id)).length;
 
-        // ---------- Statistici (pe acest dispozitiv) ----------
-        function loadStats() {
-            try {
-                const s = JSON.parse(localStorage.getItem(STATS_KEY) || 'null');
-                if (s && s.v === 1) return s;
-            } catch (e) { /* statistici corupte: pornim de la zero */ }
-            return { v: 1, sessions: [], questions: {}, subjects: {} };
-        }
-        function saveStats(s) {
-            try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) { /* memorie plină */ }
-        }
-        function sessionLabel(cfg) {
-            if (cfg?.label) return cfg.label;
-            const names = (cfg?.subjects || []).map(code => getSubjectLabel(code));
-            if (!names.length) return 'Mixt';
-            return names.length <= 3 ? names.join(' + ') : `${names.length} materii`;
-        }
+    if (!totalAns && !s.sessions.length && !bmCount) {
+        box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
+            <i class="fa-solid fa-chart-column text-4xl text-slate-700"></i>
+            <p class="text-slate-400 text-sm">Încă nu ai răspuns la întrebări. Rezolvă câteva grile și revino aici.</p>
+        </div>`;
+        return;
+    }
 
-        // Fiecare răspuns se înregistrează pe loc: și dacă părăsești sesiunea, întrebările la care ai răspuns contează,
-        // iar cele rămase nefolosite vor fi alese în sesiunea următoare.
-        function recordAnswer(q, isCorrect, cfg) {
-            const s = loadStats();
-            const entry = s.questions[q.id] || { s: 0, w: 0 };
-            entry.s++;
-            if (!isCorrect) entry.w++;
-            entry.t = Date.now();
-            s.questions[q.id] = entry;
-            const sub = s.subjects[q.subject] || { s: 0, c: 0 };
-            sub.s++;
-            if (isCorrect) sub.c++;
-            s.subjects[q.subject] = sub;
-            saveStats(s);
-            if (cfg?.noCycle) return;
-            const p = loadProgress();
-            p.counts[q.id] = (p.counts[q.id] || 0) + 1;
-            p.inflight = (p.inflight || []).filter(id => id !== q.id);
-            p.passes[q.subject] = subjectProgress(q.subject, p).passes;
-            saveProgress(p);
-        }
+    const subjRows = window.SUBJECT_CATALOG
+        .map(c => {
+            const st = s.subjects[c.code] || { s: 0, c: 0 };
+            const totalQ = window.questions.filter(q => q.subject === c.code).length;
+            const p = subjectProgressInfo(c.code, 'ALL', 'ALL', prog);
+            const wCount = wrongList.filter(([id]) => byId.get(id)?.subject === c.code).length;
+            const dCount = dueList.filter(([id]) => byId.get(id)?.subject === c.code).length;
+            return { ...c, st, totalQ, p, wCount, dCount };
+        })
+        .filter(r => r.st.s > 0 || r.p.done > 0 || r.p.passes > 0);
 
-        function recordSession(quiz) {
-            if (!quiz.log.length) return;
-            const s = loadStats();
-            s.sessions.push({ t: Date.now(), total: quiz.log.length, correct: quiz.log.filter(x => x.correct).length, label: sessionLabel(quiz.cfg) });
-            if (s.sessions.length > 200) s.sessions = s.sessions.slice(-200);
-            saveStats(s);
-        }
+    // Distribuție SRS pe cutii (0..5)
+    const boxCounts = [0, 0, 0, 0, 0, 0];
+    Object.entries(s.questions).forEach(([id, e]) => {
+        if (!byId.has(id)) return;
+        const b = Math.min(5, Math.max(0, Number(e.box) || 0));
+        boxCounts[b]++;
+    });
 
-        const pctOf = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+    box.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
+                <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Sesiuni</div>
+                <div class="text-2xl font-black text-white mt-1">${s.sessions.length}</div>
+            </div>
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
+                <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Răspunsuri</div>
+                <div class="text-2xl font-black text-amber-400 mt-1">${totalAns}</div>
+            </div>
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
+                <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Acuratețe</div>
+                <div class="text-2xl font-black text-emerald-400 mt-1">${overallPct}%</div>
+            </div>
+            <div class="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 text-center">
+                <div class="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">Scadente SRS</div>
+                <div class="text-2xl font-black text-amber-300 mt-1">${dueList.length}</div>
+            </div>
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center col-span-2 sm:col-span-1">
+                <div class="text-[11px] uppercase tracking-wider text-sky-400 font-semibold">Marcate</div>
+                <div class="text-2xl font-black text-sky-300 mt-1">${bmCount}</div>
+            </div>
+        </div>
 
-        // O întrebare rămâne în lista „greșite” cât timp a fost greșită de cel puțin tot atâtea ori cât a fost corectă.
-        // 5 din 10 -> rămâne; 5 din 11 -> dispare; 7 din 14 -> rămâne; 7 din 15 -> dispare.
-        function isTroublesome(e) { return !!e && e.w > 0 && e.w >= e.s - e.w; }
+        <div class="flex flex-wrap gap-2.5">
+            ${dueList.length ? `<button onclick="practiceSRSDue()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-brain"></i> Revizuiește scadentele SRS (${dueList.length})</button>` : ''}
+            ${wrongList.length ? `<button onclick="practiceWrong()" class="px-4 py-2.5 bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-bullseye"></i> Exersează greșitele (${wrongList.length})</button>` : ''}
+            ${bmCount ? `<button onclick="practiceBookmarked()" class="px-4 py-2.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-bookmark"></i> Exersează marcatele (${bmCount})</button>` : ''}
+        </div>
 
-        function qualifier(pct) {
-            if (pct >= 90) return { emoji: '🏆', label: 'Excelent', cls: 'text-emerald-300', bar: 'bg-emerald-500' };
-            if (pct >= 75) return { emoji: '🟢', label: 'Foarte bine', cls: 'text-emerald-400', bar: 'bg-emerald-500' };
-            if (pct >= 60) return { emoji: '🙂', label: 'Bine', cls: 'text-lime-300', bar: 'bg-lime-500' };
-            if (pct >= 50) return { emoji: '🟡', label: 'Suficient', cls: 'text-amber-400', bar: 'bg-amber-500' };
-            return { emoji: '🔴', label: 'Insuficient', cls: 'text-red-400', bar: 'bg-red-500' };
-        }
+        <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+            <div class="text-xs font-bold text-slate-300 flex items-center gap-2">
+                <i class="fa-solid fa-layer-group text-amber-400"></i> Nivel de consolidare (Repetiție Spațiată — Leitner)
+            </div>
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center text-[11px]">
+                ${['Azi (0)', '1 zi', '3 zile', '7 zile', '14 zile', '30 zile'].map((lbl, i) => `
+                    <div class="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                        <div class="text-slate-500">${lbl}</div>
+                        <div class="font-bold text-sm mt-0.5 ${i === 0 ? 'text-red-400' : i >= 4 ? 'text-emerald-400' : 'text-amber-300'}">${boxCounts[i]}</div>
+                    </div>
+                `).join('')}
+            </div>
+        </div>
 
-        // „100 de întrebări”, „19 întrebări”, „1 întrebare”, „1.000 de întrebări”
-        function roCount(n, one, many) {
-            if (n === 1) return `1 ${one}`;
-            const m = n % 100;
-            const needsDe = n !== 0 && (m === 0 || m >= 20);
-            return `${n.toLocaleString('ro-RO')} ${needsDe ? 'de ' : ''}${many}`;
-        }
-
-        window.statsShown = {};                       // câte întrebări greșite se văd pe materie: 2, apoi câte 10 în plus
-        window.showMoreWrong = function(code) {
-            const current = window.statsShown[code] || 2;
-            window.statsShown[code] = current === 2 ? 12 : current + 10;
-            renderStats();
-        };
-
-        window.renderStats = function() {
-            const box = document.getElementById('stats-content');
-            if (!box) return;
-            const s = loadStats();
-            const progress = loadProgress();
-            const answered = Object.values(s.subjects).reduce((n, v) => n + v.s, 0);
-            const correct = Object.values(s.subjects).reduce((n, v) => n + v.c, 0);
-
-            if (!answered) {
-                box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-8 text-center text-slate-400 text-sm">
-                    <i class="fa-solid fa-chart-column text-3xl text-slate-600 mb-2"></i>
-                    <p>Nu ai încă nicio întrebare rezolvată. Fă o sesiune de exersare și statisticile apar aici.</p></div>`;
-                return;
-            }
-
-            const wrongByCode = {};
-            for (const q of dedupeQuestions(window.questionsBank)) {
-                const e = s.questions[q.id];
-                if (isTroublesome(e)) (wrongByCode[q.subject] = wrongByCode[q.subject] || []).push({ q, e });
-            }
-            for (const list of Object.values(wrongByCode)) list.sort((x, y) => (y.e.w / y.e.s) - (x.e.w / x.e.s) || y.e.w - x.e.w);
-            const wrongTotal = Object.values(wrongByCode).reduce((n, list) => n + list.length, 0);
-
-            const known = new Set(window.questionsBank.map(q => q.subject));
-            const codes = [
-                ...window.subjectCategories.map(c => c.code).filter(code => known.has(code)),
-                ...[...known].filter(code => !window.subjectCategories.some(c => c.code === code))
-            ];
-            const started = codes.filter(code => s.subjects[code]?.s);
-            const notStarted = codes.filter(code => !s.subjects[code]?.s);
-
-            const block = code => {
-                const sub = s.subjects[code];
-                const pct = pctOf(sub.c, sub.s);
-                const qf = qualifier(pct);
-                const pr = subjectProgress(code, progress);
-                const wrong = wrongByCode[code] || [];
-                const shown = window.statsShown[code] || 2;
-                const passesText = pr.passes === 0 ? `Încă nicio trecere completă prin ${roCount(pr.n, 'întrebare', 'întrebări')}`
-                    : pr.passes === 1 ? `Ai trecut o dată prin ${roCount(pr.n, 'întrebare', 'întrebări')}`
-                    : `Ai trecut de ${pr.passes} ori prin ${roCount(pr.n, 'întrebare', 'întrebări')}`;
-                const wrongRows = wrong.slice(0, shown).map(({ q, e }) => {
-                    const text = q.text.length > 170 ? q.text.slice(0, 170) + '…' : q.text;
-                    return `<li class="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-slate-300 space-y-1">
-                        <div class="break-words">${escapeHtml(text)}</div>
-                        <div class="text-red-400 font-semibold">greșită de ${e.w} din ${e.s} ori</div></li>`;
-                }).join('');
-                return `<section class="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">
-                    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                        <h3 class="font-bold text-white text-sm break-words min-w-0">${escapeHtml(code)} · ${escapeHtml(getSubjectLabel(code))}</h3>
-                        <div class="flex items-center gap-3 shrink-0">
-                            <span class="text-xs font-semibold ${qf.cls}">${qf.emoji} ${qf.label} · ${pct}%</span>
-                            ${wrong.length ? `<button data-code="${escapeHtml(code)}" onclick="practiceMissedFromStats(this.dataset.code)" class="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-lg text-xs font-semibold transition-all"><i class="fa-solid fa-rotate-right mr-1"></i> Exersează greșitele (${wrong.length})</button>` : ''}
+        ${subjRows.length ? `<div class="space-y-2.5">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Pe materii</h3>
+            ${subjRows.map(r => {
+                const pct = r.st.s ? Math.round((r.st.c / r.st.s) * 100) : 0;
+                const passTxt = r.totalQ ? `${r.p.done}/${r.totalQ} în trecerea curentă` + (r.p.passes ? ` · ${r.p.passes} ${r.p.passes === 1 ? 'trecere completă' : 'treceri complete'}` : '') : '';
+                return `<div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="font-semibold text-sm text-white">${escapeHtml(r.label)}</div>
+                        <div class="flex items-center gap-2 text-xs flex-wrap">
+                            <span class="text-slate-400">${r.st.c}/${r.st.s} (${pct}%)</span>
+                            ${r.dCount ? `<button onclick="practiceSRSDue('${escapeHtml(r.code)}')" class="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 rounded-lg border border-amber-500/30 font-semibold">SRS (${r.dCount})</button>` : ''}
+                            ${r.wCount ? `<button onclick="practiceWrong('${escapeHtml(r.code)}')" class="px-2.5 py-1 bg-red-500/15 hover:bg-red-500/25 text-red-300 rounded-lg border border-red-500/30 font-semibold">Greșite (${r.wCount})</button>` : ''}
                         </div>
                     </div>
-                    <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${qf.bar}" style="width:${pct}%"></div></div>
-                    <div class="flex items-center gap-2 text-[11px] text-slate-500">
-                        <div class="w-16 h-1 rounded-full bg-slate-800 overflow-hidden shrink-0"><div class="h-full bg-amber-500/70" style="width:${pctOf(pr.current, pr.n)}%"></div></div>
-                        <span>${passesText} · în trecerea curentă ${pr.current}/${pr.n}</span>
-                    </div>
-                    ${wrongRows ? `<ul class="space-y-2 pt-1">${wrongRows}</ul>` : ''}
-                    ${wrong.length > shown ? `<button data-code="${escapeHtml(code)}" onclick="showMoreWrong(this.dataset.code)" class="text-xs text-amber-400 hover:text-amber-300 font-semibold">Mai multe (${wrong.length - shown} rămase)</button>` : ''}
-                </section>`;
-            };
+                    <div class="w-full h-2 bg-slate-900 rounded-full overflow-hidden"><div class="h-full bg-gradient-to-r from-amber-500 to-emerald-400" style="width:${pct}%"></div></div>
+                    ${passTxt ? `<div class="text-[11px] text-slate-500">${passTxt}</div>` : ''}
+                </div>`;
+            }).join('')}
+        </div>` : ''}
 
-            const recent = [...s.sessions].reverse().slice(0, 8).map(x => `
-                <li class="flex justify-between gap-3 text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
-                    <span class="truncate">${new Date(x.t).toLocaleString('ro-RO', { dateStyle: 'medium', timeStyle: 'short' })} · ${escapeHtml(x.label ?? (x.subject === 'ALL' ? 'Toate materiile' : getSubjectLabel(x.subject)))}</span>
-                    <span class="shrink-0 font-semibold text-amber-300">${x.correct}/${x.total} · ${pctOf(x.correct, x.total)}%</span>
-                </li>`).join('');
+        ${wrongList.length ? `<div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Întrebări care necesită revizuire (${wrongList.length})</h3>
+                <button onclick="practiceWrong()" class="px-3.5 py-1.5 bg-red-500/15 hover:bg-red-500/25 text-red-300 rounded-xl text-xs font-bold border border-red-500/30 transition-all"><i class="fa-solid fa-bullseye mr-1"></i> Exersează-le</button>
+            </div>
+            <div class="space-y-2 max-h-80 overflow-y-auto pr-1">
+                ${wrongList.slice(0, 30).map(([id, e]) => {
+                    const q = byId.get(id);
+                    return `<div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-start justify-between gap-3 text-xs">
+                        <div class="min-w-0">
+                            <span class="text-amber-400 font-semibold">${escapeHtml(window.SUBJECT_LABELS[q.subject] || q.subject)}</span>
+                            <p class="text-slate-200 mt-0.5 line-clamp-2">${escapeHtml(q.text)}</p>
+                        </div>
+                        <span class="px-2 py-0.5 bg-red-500/15 text-red-300 rounded-full font-semibold shrink-0">${e.w}/${e.s} greșit</span>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>` : ''}
 
-            const overall = qualifier(pctOf(correct, answered));
-            box.innerHTML = `
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center"><span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Sesiuni</span><p class="text-3xl font-black text-white">${s.sessions.length}</p></div>
-                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center"><span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Întrebări rezolvate</span><p class="text-3xl font-black text-amber-400">${answered}</p></div>
-                    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-1">
-                        <span class="text-xs text-slate-500 uppercase tracking-wider font-semibold">Acuratețe</span>
-                        <p class="text-3xl font-black ${overall.cls}">${pctOf(correct, answered)}%</p>
-                        <p class="text-xs font-semibold ${overall.cls}">${overall.emoji} ${overall.label}</p>
-                        ${wrongTotal ? `<button onclick="practiceMissedFromStats()" class="mt-1 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg text-xs transition-all"><i class="fa-solid fa-rotate-right mr-1"></i> Exersează toate greșitele (${wrongTotal})</button>` : ''}
-                    </div>
-                </div>
-                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-layer-group text-amber-400"></i> Pe materii</h3>
-                    ${started.map(block).join('')}
-                    ${notStarted.length ? `<p class="text-[11px] text-slate-500">Neîncepute: ${notStarted.map(code => escapeHtml(code)).join(', ')}</p>` : ''}
-                </div>
-                <div class="space-y-3"><h3 class="font-bold text-white text-sm flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-amber-400"></i> Ultimele sesiuni</h3><ul class="space-y-2">${recent || '<li class="text-xs text-slate-500">Nicio sesiune terminată încă.</li>'}</ul></div>`;
-        };
+        ${s.sessions.length ? `<div class="space-y-2.5">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Ultimele sesiuni</h3>
+            <div class="space-y-1.5">
+                ${s.sessions.slice(-10).reverse().map(x => {
+                    const pct = x.total ? Math.round((x.correct / x.total) * 100) : 0;
+                    const dt = new Date(x.t).toLocaleString('ro-RO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+                    const modeBadge = x.mode === 'exam'
+                        ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">EXAMEN</span>'
+                        : '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-semibold">Exersare</span>';
+                    return `<div class="bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div class="min-w-0 flex items-center gap-2 truncate">
+                            <span class="text-slate-500 shrink-0">${dt}</span>
+                            ${modeBadge}
+                            <span class="text-slate-200 truncate">${escapeHtml(x.label || 'Sesiune')}</span>
+                        </div>
+                        <span class="font-bold shrink-0 ${pct >= 70 ? 'text-emerald-400' : pct >= 50 ? 'text-amber-400' : 'text-red-400'}">${x.correct}/${x.total} (${pct}%)</span>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>` : ''}
+    `;
+}
 
-        // Exersează întrebările „greșite” (după regula de mai sus): toate sau doar ale unei materii.
-        window.practiceMissedFromStats = function(code) {
-            const s = loadStats();
-            let pool = dedupeQuestions(window.questionsBank.filter(q => isTroublesome(s.questions[q.id])));
-            if (code) pool = pool.filter(q => q.subject === code);
-            if (!pool.length) { showToast('Nu ai întrebări greșite de repetat.', 'info'); return; }
-            lastQuizConfig = null;
-            beginQuiz(shuffleArray(pool), {
-                subjects: null, label: code ? `Greșite: ${getSubjectLabel(code)}` : 'Întrebări greșite', noCycle: true,
-                year: 'ALL', semester: 'ALL', count: 'ALL', shuffleQ: true, shuffleO: true
-            });
-        };
+// Pop-up Resetare Statistici cu 2 bife (confirmare obligatorie + backup 24h bifat implicit)
+window.openResetStatsModal = function () {
+    const confirmCheck = document.getElementById('reset-confirm-check');
+    const backupCheck = document.getElementById('reset-backup-check');
+    const backupWrap = document.getElementById('reset-backup-wrap');
+    const guestNote = document.getElementById('reset-guest-note');
 
-        window.resetStats = function() {
-            if (!confirm('Ștergi toate statisticile de pe acest dispozitiv, inclusiv progresul prin întrebări (începi trecerile de la zero)?')) return;
-            try { localStorage.removeItem(STATS_KEY); localStorage.removeItem(PROGRESS_KEY); } catch (e) { /* ignorat */ }
+    confirmCheck.checked = false;
+    backupCheck.checked = true;
+    const loggedIn = !!window.currentUser;
+    backupWrap.classList.toggle('hidden', !loggedIn);
+    guestNote.classList.toggle('hidden', loggedIn);
+    updateResetConfirmButton();
+    document.getElementById('reset-stats-modal').classList.remove('hidden');
+};
+
+window.closeResetStatsModal = function () {
+    document.getElementById('reset-stats-modal').classList.add('hidden');
+};
+
+window.updateResetConfirmButton = function () {
+    const ok = !!document.getElementById('reset-confirm-check')?.checked;
+    const btn = document.getElementById('btn-confirm-reset-stats');
+    if (btn) btn.disabled = !ok;
+};
+
+window.confirmResetStats = async function () {
+    if (!document.getElementById('reset-confirm-check')?.checked) return;
+    const keepBackup = !!document.getElementById('reset-backup-check')?.checked;
+
+    if (window.currentUser) {
+        try {
+            clearTimeout(userSyncTimer);
+            userSyncDirty = false;
+            const res = await api('userResetStats', { keepBackup });
+            applyServerUser(res.user);
+            closeResetStatsModal();
             renderStats();
-            showToast('Statisticile și progresul au fost șterse.', 'info');
-        };
-
-        // ---------- Like / dislike pe întrebări (pe acest dispozitiv un singur vot per întrebare, se poate schimba) ----------
-        const QVOTES_KEY = 'quiz_qvotes_v1';
-        function loadQVotes() {
-            try { return JSON.parse(localStorage.getItem(QVOTES_KEY) || '{}') || {}; } catch (e) { return {}; }
+            renderCfgSubjects();
+            showToast(keepBackup
+                ? 'Statisticile au fost resetate. Backup-ul pe server este disponibil 24 de ore.'
+                : 'Statisticile au fost șterse definitiv.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Eroare la resetarea statisticilor.', 'error');
         }
-        function updateVoteButtons(q) {
-            const mine = loadQVotes()[q.id];
-            const set = (id, active, onCls, icon) => {
-                const btn = document.getElementById(id);
-                if (!btn) return;
-                btn.className = `px-2 py-1 rounded-lg transition-colors flex items-center gap-1 ${active ? onCls : 'text-slate-500 hover:text-slate-300'}`;
-                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-                btn.querySelector('i').className = `${active ? 'fa-solid' : 'fa-regular'} ${icon}`;
-            };
-            set('btn-like', mine === 'LIKE', 'text-emerald-400', 'fa-thumbs-up');
-            set('btn-dislike', mine === 'DISLIKE', 'text-red-400', 'fa-thumbs-down');
-            document.getElementById('like-count').textContent = q.likes || 0;
-            document.getElementById('dislike-count').textContent = q.dislikes || 0;
-        }
-        const votingQuestions = new Set();
+    } else {
+        try {
+            localStorage.removeItem(STATS_KEY);
+            localStorage.removeItem(PROGRESS_KEY);
+        } catch { }
+        closeResetStatsModal();
+        renderStats();
+        renderCfgSubjects();
+        renderQuickStudyBar();
+        showToast('Statisticile locale au fost șterse.', 'info');
+    }
+};
 
-        window.voteQuestion = async function(qId, vote) {
-            if (!qId || votingQuestions.has(qId)) return;
-            const bankQ = window.questionsBank.find(item => item.id === qId);
-            const quizQ = window.currentQuiz?.questions?.find(item => item.id === qId);
-            const q = bankQ || quizQ;
-            if (!q) return;
+window.restoreMyStats = async function () {
+    if (!window.currentUser) return;
+    try {
+        const res = await api('userRestoreStats');
+        applyServerUser(res.user);
+        renderStats();
+        renderCfgSubjects();
+        showToast('Statisticile au fost restaurate cu succes!', 'success');
+    } catch (err) {
+        showToast(err.message || 'Nu am putut restaura backup-ul.', 'error');
+    }
+};
 
-            const votes = loadQVotes();
-            const prev = votes[qId] || 'NONE';
-            const next = prev === vote ? 'NONE' : vote;                // al doilea click pe același buton retrage votul
+// =========================================================================
+// 12. PANOU ADMIN — ANALITICĂ MACRO & GESTIUNE UTILIZATORI
+// =========================================================================
+function formatRelativeTime(ts) {
+    if (!ts) return 'Niciodată';
+    const diff = Date.now() - ts;
+    if (diff < 60000) return 'acum câteva secunde';
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return `acum ${mins} min`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `acum ${hours}h`;
+    const days = Math.floor(hours / 24);
+    if (days < 14) return `acum ${days} ${days === 1 ? 'zi' : 'zile'}`;
+    return new Date(ts).toLocaleDateString('ro-RO');
+}
 
-            votingQuestions.add(qId);
-            try {
-                const res = await api('voteQuestion', { id: qId, vote: next, prev });
-                for (const target of [bankQ, quizQ]) {
-                    if (target) { target.likes = res.likes; target.dislikes = res.dislikes; }
-                }
-                if (next === 'NONE') delete votes[qId]; else votes[qId] = next;
-                try { localStorage.setItem(QVOTES_KEY, JSON.stringify(votes)); } catch (e) { /* ignorat */ }
+window.loadAdminAnalytics = async function () {
+    if (!window.isAdmin) return;
+    const container = document.getElementById('admin-analytics-content');
+    if (container) {
+        container.innerHTML = `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm"><i class="fa-solid fa-spinner fa-spin mr-2 text-emerald-400"></i> Se calculează statisticile platformei...</div>`;
+    }
+    await runAdminAction(async () => {
+        const data = await api('adminAnalytics');
+        window.adminAnalyticsData = data;
+        renderAdminAnalytics();
+    }, 'Accesul la Panoul Admin necesită autentificare.');
+};
 
-                // Sincronizează butoanele din quiz (dacă întrebarea curentă este aceasta)
-                const activeQ = window.currentQuiz?.questions?.[window.currentQuiz.currentIndex];
-                if (activeQ && activeQ.id === qId) updateVoteButtons(activeQ);
+function renderAdminAnalytics() {
+    const container = document.getElementById('admin-analytics-content');
+    const data = window.adminAnalyticsData;
+    if (!container || !data) return;
 
-                // Re-randează lista din „Bază Întrebări” dacă tab-ul este deschis
-                const bankTab = document.getElementById('tab-questions-bank');
-                if (bankTab && !bankTab.classList.contains('hidden')) renderQuestionsBank();
-            } catch (err) {
-                showToast(err.message || 'Votul nu a putut fi înregistrat.', 'error');
-            } finally {
-                votingQuestions.delete(qId);
-            }
-        };
+    const ov = data.overview;
+    const expPct = ov.totalQuestions ? Math.round((ov.questionsWithExplanation / ov.totalQuestions) * 100) : 0;
+    const maxDayAnswers = Math.max(1, ...data.dailyActivity.map(d => d.answers));
 
-        window.voteCurrentQuestion = function(vote) {
-            const quiz = window.currentQuiz;
-            const q = quiz.questions[quiz.currentIndex];
-            if (!q) return;
-            return window.voteQuestion(q.id, vote);
-        };
+    container.innerHTML = `
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
+                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Utilizatori Cont</div>
+                <div class="text-2xl sm:text-3xl font-black text-white">${ov.totalUsers}</div>
+                <div class="text-xs text-emerald-400">${ov.active7d} activi (7z) · ${ov.active30d} (30z)</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
+                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Total Răspunsuri</div>
+                <div class="text-2xl sm:text-3xl font-black text-amber-400">${ov.totalAnswers.toLocaleString('ro-RO')}</div>
+                <div class="text-xs text-slate-400">Acuratețe globală: <strong class="text-emerald-400">${ov.accuracy !== null ? ov.accuracy + '%' : '—'}</strong></div>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
+                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Sesiuni Finalizate</div>
+                <div class="text-2xl sm:text-3xl font-black text-sky-400">${ov.totalSessions}</div>
+                <div class="text-xs text-slate-400">${ov.practiceSessions} exersare · ${ov.examSessions} examen (medie ${ov.avgSessionLength} gr.)</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1">
+                <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Sănătate Bancă</div>
+                <div class="text-2xl sm:text-3xl font-black text-white">${ov.totalQuestions} <span class="text-sm font-medium text-slate-400">grile</span></div>
+                <div class="text-xs text-slate-400">${expPct}% cu explicație · ${ov.questionsWithDislikes} cu dislike · ${ov.pendingProposals} prop.</div>
+            </div>
+        </div>
 
-        // ---------- Ecran complet (doar quiz-ul) ----------
-        const FS_PREF_KEY = 'quiz_fs_orientation';
-        const isTouchDevice = () => !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-        let fsOrientation = (() => { try { return localStorage.getItem(FS_PREF_KEY) || 'landscape'; } catch (e) { return 'landscape'; } })();
-        let fsNative = false;
-        let fsLocked = false;
+        <!-- 14-day Activity Chart -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fa-solid fa-chart-line text-amber-400"></i> Activitate în ultimele 14 zile (întrebări rezolvate / sesiuni)</h3>
+                <span class="text-[11px] text-slate-400">Îți arată vârfurile de trafic (ex. înainte de examene)</span>
+            </div>
+            <div class="grid grid-cols-14 gap-1.5 items-end h-32 pt-4" style="grid-template-columns: repeat(14, minmax(0, 1fr));">
+                ${data.dailyActivity.map(d => {
+                    const h = d.answers ? Math.max(8, Math.round((d.answers / maxDayAnswers) * 100)) : 3;
+                    return `<div class="flex flex-col items-center gap-1 h-full justify-end group" title="${d.label}: ${d.answers} răspunsuri în ${d.sessions} sesiuni">
+                        <div class="text-[9px] text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity">${d.answers || ''}</div>
+                        <div class="w-full rounded-t-md transition-all ${d.answers ? 'bg-gradient-to-t from-amber-600 to-amber-400' : 'bg-slate-800'}" style="height:${h}%"></div>
+                        <div class="text-[9px] text-slate-500 truncate w-full text-center">${d.label.slice(0, 5)}</div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>
 
-        function fsSection() { return document.getElementById('tab-quiz-active'); }
+        <!-- Cerere & Performanță pe Materii -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div>
+                <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fa-solid fa-scale-unbalanced text-emerald-400"></i> Cerere &amp; Performanță pe Materii (unde merită să investești)</h3>
+                <p class="text-xs text-slate-400 mt-0.5">Un raport mare „Răsp./Grilă” indică o materie intens exersată unde ar prinde bine întrebări noi.</p>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                            <th class="py-2.5 pr-3">Materie</th>
+                            <th class="py-2.5 px-2 text-right">Grile</th>
+                            <th class="py-2.5 px-2 text-right">Explicații</th>
+                            <th class="py-2.5 px-2 text-right">Dislike</th>
+                            <th class="py-2.5 px-2 text-right">Răspunsuri</th>
+                            <th class="py-2.5 px-2 text-right">Studenți</th>
+                            <th class="py-2.5 px-2 text-right">Răsp./Grilă</th>
+                            <th class="py-2.5 pl-2 text-right">Acuratețe</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-800/70">
+                        ${data.bySubject.map(s => `
+                            <tr class="hover:bg-slate-800/40">
+                                <td class="py-2.5 pr-3 font-medium text-slate-200">${escapeHtml(s.label)} <span class="text-slate-500">(${escapeHtml(s.code)})</span></td>
+                                <td class="py-2.5 px-2 text-right text-slate-300">${s.questionCount}</td>
+                                <td class="py-2.5 px-2 text-right ${s.explanationPct < 40 && s.questionCount ? 'text-amber-400' : 'text-slate-400'}">${s.explanationPct}%</td>
+                                <td class="py-2.5 px-2 text-right ${s.dislikes > 0 ? 'text-red-400 font-semibold' : 'text-slate-500'}">${s.dislikes}</td>
+                                <td class="py-2.5 px-2 text-right font-bold text-white">${s.answers.toLocaleString('ro-RO')}</td>
+                                <td class="py-2.5 px-2 text-right text-slate-300">${s.uniqueUsers}</td>
+                                <td class="py-2.5 px-2 text-right ${s.answersPerQuestion >= 5 ? 'text-amber-300 font-bold' : 'text-slate-400'}">${s.answersPerQuestion}×</td>
+                                <td class="py-2.5 pl-2 text-right font-bold ${s.accuracy === null ? 'text-slate-500' : s.accuracy >= 70 ? 'text-emerald-400' : s.accuracy >= 50 ? 'text-amber-400' : 'text-red-400'}">${s.accuracy !== null ? s.accuracy + '%' : '—'}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        </div>
 
-        function syncFsRotation() {
-            const section = fsSection();
-            if (!section || !fsOpen) return;
-            // fără blocare nativă a orientării (ex. iPhone): „orizontal” pe un ecran vertical = conținutul rotit cu CSS
-            const rotate = fsOrientation === 'landscape' && !fsLocked && window.innerHeight > window.innerWidth;
-            section.classList.toggle('quiz-fs-rotate', rotate);
-        }
+        <!-- Distribuție pe Serii -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fa-solid fa-users-rectangle text-sky-400"></i> Adopție pe Serii</h3>
+            ${data.bySeries.length ? `
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                            <th class="py-2 pr-3">Serie</th>
+                            <th class="py-2 px-2 text-right">Utilizatori</th>
+                            <th class="py-2 px-2 text-right">Activi (7z)</th>
+                            <th class="py-2 px-2 text-right">Sesiuni</th>
+                            <th class="py-2 px-2 text-right">Răspunsuri</th>
+                            <th class="py-2 pl-2 text-right">Acuratețe medie</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-800/70">
+                        ${data.bySeries.map(sr => `
+                            <tr class="hover:bg-slate-800/40">
+                                <td class="py-2.5 pr-3 font-semibold text-white">${escapeHtml(sr.series)}</td>
+                                <td class="py-2.5 px-2 text-right text-slate-300">${sr.users}</td>
+                                <td class="py-2.5 px-2 text-right text-emerald-400">${sr.active7d}</td>
+                                <td class="py-2.5 px-2 text-right text-slate-300">${sr.sessions}</td>
+                                <td class="py-2.5 px-2 text-right font-bold text-amber-300">${sr.answers.toLocaleString('ro-RO')}</td>
+                                <td class="py-2.5 pl-2 text-right font-bold ${sr.accuracy === null ? 'text-slate-500' : 'text-emerald-400'}">${sr.accuracy !== null ? sr.accuracy + '%' : '—'}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>` : '<p class="text-xs text-slate-500">Încă nu există utilizatori înregistrați.</p>'}
+        </div>
 
-        function markOrientationButtons() {
-            document.getElementById('fs-landscape')?.classList.toggle('fs-active', fsOrientation === 'landscape');
-            document.getElementById('fs-portrait')?.classList.toggle('fs-active', fsOrientation === 'portrait');
-        }
+        <!-- Gestiune Utilizatori -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fa-solid fa-user-gear text-amber-400"></i> Gestiune Conturi Utilizatori (${data.users.length})</h3>
+                    <p class="text-xs text-slate-400">Resetare PIN (inclusiv PIN aleatoriu), resetare statistici și restaurare backup 24h.</p>
+                </div>
+                <input type="text" id="admin-users-search" oninput="renderAdminUsersTable()" placeholder="Caută nume sau serie..." class="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:ring-2 focus:ring-emerald-500 outline-none sm:w-64">
+            </div>
+            <div id="admin-users-table-wrap" class="overflow-x-auto"></div>
+        </div>
+    `;
+    renderAdminUsersTable();
+}
 
-        window.setQuizOrientation = async function(mode) {
-            fsOrientation = mode;
-            try { localStorage.setItem(FS_PREF_KEY, mode); } catch (e) { /* ignorat */ }
-            fsLocked = false;
-            try {
-                if (screen.orientation && screen.orientation.lock && document.fullscreenElement) {
-                    await screen.orientation.lock(mode);
-                    fsLocked = true;
-                }
-            } catch (e) { /* nesuportat sau refuzat: folosim rotirea CSS */ }
-            markOrientationButtons();
-            syncFsRotation();
-        };
+window.renderAdminUsersTable = function () {
+    const wrap = document.getElementById('admin-users-table-wrap');
+    const data = window.adminAnalyticsData;
+    if (!wrap || !data) return;
 
-        window.enterQuizFullscreen = async function() {
-            const section = fsSection();
-            if (!section || section.classList.contains('hidden') || fsOpen) return;
-            fsOpen = true;
-            section.classList.add('quiz-fs');
-            document.body.classList.add('quiz-fs-open');
-            const toast = document.getElementById('toast-container');
-            if (toast) document.getElementById('quiz-fs-stage').appendChild(toast);   // notificările rămân vizibile (și rotite odată cu quiz-ul)
-            const touch = isTouchDevice();
-            document.getElementById('fs-orient')?.classList.toggle('hidden', !touch);
-            try {
-                const request = section.requestFullscreen || section.webkitRequestFullscreen;
-                if (request) { await request.call(section, { navigationUI: 'hide' }); fsNative = !!(document.fullscreenElement || document.webkitFullscreenElement); }
-            } catch (e) { fsNative = false; }                      // ex. iPhone: rămâne ecranul complet „în pagină”
-            if (touch) await setQuizOrientation(fsOrientation); else syncFsRotation();
-            markOrientationButtons();
-        };
+    const q = (document.getElementById('admin-users-search')?.value || '').toLowerCase().trim();
+    const users = data.users.filter(u => !q || u.username.toLowerCase().includes(q) || u.series.toLowerCase().includes(q));
+    const now = Date.now();
 
-        window.exitQuizFullscreen = function() {
-            const section = fsSection();
-            if (!fsOpen) return;
-            fsOpen = false;
-            const wasNative = fsNative;
-            fsNative = false;
-            fsLocked = false;
-            section?.classList.remove('quiz-fs', 'quiz-fs-rotate');
-            document.body.classList.remove('quiz-fs-open');
-            const toast = document.getElementById('toast-container');
-            if (toast) document.body.appendChild(toast);
-            try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignorat */ }
-            try { if (wasNative && (document.fullscreenElement || document.webkitFullscreenElement)) (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { /* ignorat */ }
-        };
+    if (!users.length) {
+        wrap.innerHTML = `<p class="text-xs text-slate-500 py-4 text-center">Nu s-au găsit utilizatori.</p>`;
+        return;
+    }
 
-        function initQuizFullscreen() {
-            document.addEventListener('fullscreenchange', () => { if (fsOpen && fsNative && !document.fullscreenElement) exitQuizFullscreen(); });
-            document.addEventListener('webkitfullscreenchange', () => { if (fsOpen && fsNative && !document.webkitFullscreenElement) exitQuizFullscreen(); });
-            window.addEventListener('resize', syncFsRotation);
-            window.addEventListener('orientationchange', syncFsRotation);
-            document.addEventListener('keydown', e => { if (e.key === 'Escape' && fsOpen) exitQuizFullscreen(); });
-            // fereastra „Propune modificare” nu se poate vedea în ecran complet: ieșim din el înainte
-            const originalPropose = window.proposeCurrentQuizQuestion;
-            window.proposeCurrentQuizQuestion = function() { if (fsOpen) exitQuizFullscreen(); originalPropose(); };
-        }
-
-
-        window.renderCurrentQuestion = function() {
-            const quiz = window.currentQuiz;
-            const q = quiz.questions[quiz.currentIndex];
-            if (!q) return;
-
-            quiz.answered = false;
-            quiz.userAnswers = {};
-
-            document.getElementById('quiz-subject-badge').textContent = getSubjectLabel(q.subject);
-            document.getElementById('quiz-sem-badge').textContent = `SEM ${q.semester || 1}`;
-            document.getElementById('quiz-counter').textContent = `Întrebarea ${quiz.currentIndex + 1} din ${quiz.questions.length}`;
-            
-            document.getElementById('quiz-progress-fill').style.width = `${((quiz.currentIndex + 1) / quiz.questions.length) * 100}%`;
-            document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
-            document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
-            document.getElementById('quiz-question-text').textContent = q.text;
-            updateVoteButtons(q);
-
-            const correctCount = q.options.filter(o => o.correct).length;
-            const multiBadge = document.getElementById('badge-multi-correct');
-            if (correctCount > 1) multiBadge.classList.remove('hidden');
-            else multiBadge.classList.add('hidden');
-
-            document.getElementById('quiz-explanation-box').classList.add('hidden');
-
-            const container = document.getElementById('quiz-options-container');
-            container.innerHTML = '';
-            const optionLetters = ['A', 'B', 'C', 'D', 'E', 'F'];
-
-            q.preparedOptions.forEach((opt, idx) => {
-                const letter = optionLetters[idx] || (idx + 1);
-                const optBtn = document.createElement('div');
-                optBtn.id = `opt-btn-${idx}`;
-                optBtn.onclick = () => toggleOptionSelection(idx);
-                optBtn.className = "p-4 rounded-xl border border-slate-800 bg-slate-950/70 hover:bg-slate-800/80 cursor-pointer transition-all flex items-start gap-3.5 group select-none";
-
-                optBtn.innerHTML = `
-                    <div id="opt-box-${idx}" class="w-6 h-6 rounded-lg border border-slate-600 bg-slate-900 flex items-center justify-center text-xs font-bold text-slate-400 group-hover:border-amber-400 transition-all shrink-0 mt-0.5">
-                        ${letter}
-                    </div>
-                    <div class="flex-1 text-sm text-slate-200 leading-snug font-medium pt-0.5 break-words">${escapeHtml(opt.text)}</div>
-                    <div id="opt-status-icon-${idx}" class="shrink-0 text-lg hidden"></div>
-                `;
-                container.appendChild(optBtn);
-            });
-
-            document.getElementById('btn-submit-answer').classList.remove('hidden');
-            document.getElementById('btn-next-question').classList.add('hidden');
-        };
-
-        window.toggleOptionSelection = function(index) {
-            if (window.currentQuiz.answered) return;
-            const quiz = window.currentQuiz;
-            quiz.userAnswers[index] = !quiz.userAnswers[index];
-
-            const optBtn = document.getElementById(`opt-btn-${index}`);
-            const optBox = document.getElementById(`opt-box-${index}`);
-
-            if (quiz.userAnswers[index]) {
-                optBtn.className = "p-4 rounded-xl border-2 border-amber-500 bg-amber-500/10 cursor-pointer transition-all flex items-start gap-3.5 group select-none shadow-md";
-                optBox.className = "w-6 h-6 rounded-lg bg-amber-500 text-slate-950 font-bold flex items-center justify-center text-xs shrink-0 mt-0.5";
-            } else {
-                optBtn.className = "p-4 rounded-xl border border-slate-800 bg-slate-950/70 hover:bg-slate-800/80 cursor-pointer transition-all flex items-start gap-3.5 group select-none";
-                optBox.className = "w-6 h-6 rounded-lg border border-slate-600 bg-slate-900 flex items-center justify-center text-xs font-bold text-slate-400 group-hover:border-amber-400 transition-all shrink-0 mt-0.5";
-            }
-        };
-
-
-        window.submitCurrentAnswer = function() {
-            const quiz = window.currentQuiz;
-            if (quiz.answered) return;
-
-            const selectedIndices = Object.keys(quiz.userAnswers).filter(k => quiz.userAnswers[k]);
-            if (selectedIndices.length === 0) {
-                showToast("Bifați cel puțin o opțiune de răspuns pentru a valida!", "warning");
-                return;
-            }
-
-            quiz.answered = true;
-            const q = quiz.questions[quiz.currentIndex];
-            let isFullyCorrect = true;
-
-            q.preparedOptions.forEach((opt, idx) => {
-                const userChecked = !!quiz.userAnswers[idx];
-                const optBtn = document.getElementById(`opt-btn-${idx}`);
-                const optBox = document.getElementById(`opt-box-${idx}`);
-                const optIcon = document.getElementById(`opt-status-icon-${idx}`);
-                optIcon.classList.remove('hidden');
-
-                if (opt.correct) {
-                    if (userChecked) {
-                        optBtn.className = "p-4 rounded-xl border-2 border-emerald-500 bg-emerald-500/15 flex items-start gap-3.5 transition-all";
-                        optBox.className = "w-6 h-6 rounded-lg bg-emerald-500 text-slate-950 font-bold flex items-center justify-center text-xs shrink-0 mt-0.5";
-                        optIcon.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-400"></i>`;
-                    } else {
-                        isFullyCorrect = false;
-                        optBtn.className = "p-4 rounded-xl border-2 border-amber-500/60 bg-amber-500/10 flex items-start gap-3.5 transition-all";
-                        optIcon.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-400"></i>`;
-                    }
-                } else {
-                    if (userChecked) {
-                        isFullyCorrect = false;
-                        optBtn.className = "p-4 rounded-xl border-2 border-red-500 bg-red-500/15 flex items-start gap-3.5 transition-all";
-                        optBox.className = "w-6 h-6 rounded-lg bg-red-500 text-white font-bold flex items-center justify-center text-xs shrink-0 mt-0.5";
-                        optIcon.innerHTML = `<i class="fa-solid fa-circle-xmark text-red-400"></i>`;
-                    } else {
-                        optBtn.className = "p-4 rounded-xl border border-slate-800/50 bg-slate-950/30 opacity-60 flex items-start gap-3.5";
-                    }
-                }
-            });
-
-            if (isFullyCorrect) quiz.scoreCorrect++;
-            else quiz.scoreWrong++;
-            quiz.log.push({ id: q.id, subject: q.subject, correct: isFullyCorrect });
-            recordAnswer(q, isFullyCorrect, quiz.cfg);
-
-            document.getElementById('quiz-score-correct').textContent = quiz.scoreCorrect;
-            document.getElementById('quiz-score-wrong').textContent = quiz.scoreWrong;
-
-            const expBox = document.getElementById('quiz-explanation-box');
-            const expText = document.getElementById('quiz-explanation-text');
-            if (q.explanation && q.explanation.trim() !== '') {
-                expText.textContent = q.explanation;
-                expBox.classList.remove('hidden');
-            }
-
-            document.getElementById('btn-submit-answer').classList.add('hidden');
-            document.getElementById('btn-next-question').classList.remove('hidden');
-        };
-
-
-        window.nextQuestion = function() {
-            const quiz = window.currentQuiz;
-            quiz.currentIndex++;
-            if (quiz.currentIndex < quiz.questions.length) {
-                renderCurrentQuestion();
-            } else {
-                finishQuiz();
-            }
-        };
-
-        window.confirmExitQuiz = function() {
-            if (confirm("Sigur doriți să părăsiți sesiunea de quiz curentă?")) {
-                switchTab('quiz-setup');
-            }
-        };
-
-
-        window.finishQuiz = function() {
-            const quiz = window.currentQuiz;
-            const total = quiz.questions.length;
-            const pct = total > 0 ? Math.round((quiz.scoreCorrect / total) * 100) : 0;
-            const grade = (1 + (pct / 100) * 9).toFixed(2);
-
-            document.getElementById('res-score-percent').textContent = `${pct}%`;
-            document.getElementById('res-correct-count').textContent = `${quiz.scoreCorrect} / ${total}`;
-            document.getElementById('res-grade').textContent = grade;
-
-            let feedback = "Continuați să exersați pentru a vă aprofunda cunoștințele juridice!";
-            if (pct >= 90) feedback = "Excelente cunoștințe juridice!";
-            else if (pct >= 70) feedback = "Rezultat foarte bun!";
-            document.getElementById('res-feedback-text').textContent = feedback;
-
-            recordSession(quiz);
-
-            // întrebările greșite, cu răspunsurile corecte și explicațiile lor
-            const missed = quiz.log.filter(x => !x.correct).map(x => quiz.questions.find(q => q.id === x.id)).filter(Boolean);
-            const wrap = document.getElementById('res-missed-wrap');
-            document.getElementById('res-missed-count').textContent = missed.length;
-            document.getElementById('res-missed-list').innerHTML = missed.map(q => `
-                <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 text-sm">
-                    <p class="text-white font-medium break-words">${escapeHtml(q.text)}</p>
-                    <div class="space-y-1">${q.options.filter(o => o.correct).map(o => `<div class="text-xs text-emerald-400 flex items-start gap-2 break-words"><i class="fa-solid fa-square-check mt-0.5 shrink-0"></i><span>${escapeHtml(o.text)}</span></div>`).join('')}</div>
-                    ${q.explanation ? `<div class="text-xs text-slate-400 italic break-words"><strong class="text-amber-400 not-italic">Explicație:</strong> ${escapeHtml(q.explanation)}</div>` : ''}
-                </div>`).join('');
-            wrap.classList.toggle('hidden', missed.length === 0);
-            document.getElementById('btn-repeat-missed').classList.toggle('hidden', missed.length === 0);
-            document.getElementById('btn-restart-session').classList.toggle('hidden', !lastQuizConfig);
-
-            switchTab('quiz-results');
-        };
-
-
-        function getFilteredQuestions() {
-            const searchVal = (document.getElementById('bank-search')?.value || '').toLowerCase();
-            const subjectVal = document.getElementById('bank-subject-filter')?.value || 'ALL';
-            const yearVal = document.getElementById('bank-year-filter')?.value || 'ALL';
-            const semVal = document.getElementById('bank-sem-filter')?.value || 'ALL';
-
-            return window.questionsBank.filter(q => {
-                const matchesSearch = q.text.toLowerCase().includes(searchVal) || (q.explanation && q.explanation.toLowerCase().includes(searchVal));
-                const matchesSubject = subjectVal === 'ALL' || q.subject === subjectVal;
-                const matchesYear = yearVal === 'ALL' || String(q.year || 1) === String(yearVal);
-                const matchesSem = semVal === 'ALL' || String(q.semester) === String(semVal);
-                return matchesSearch && matchesSubject && matchesYear && matchesSem;
-            });
-        }
-
-
-        window.renderQuestionsBank = function() {
-            const container = document.getElementById('questions-list-container');
-            if (!container) return;
-
-            const filtered = getFilteredQuestions();
-            updateBulkSelectionUI();
-            // paginare: afișăm câte 50 odată (bancă mare = pagină rapidă)
-            const bankKey = ['bank-search', 'bank-subject-filter', 'bank-year-filter', 'bank-sem-filter']
-                .map(id => document.getElementById(id)?.value || '').join('|');
-            if (bankKey !== window.lastBankKey) { window.lastBankKey = bankKey; window.bankLimit = 50; }
-            const shown = filtered.slice(0, window.bankLimit);
-
-            if (filtered.length === 0) {
-                container.innerHTML = `
-                    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-400">
-                        <i class="fa-solid fa-folder-open text-3xl text-slate-600 mb-2"></i>
-                        <p>Nu s-au găsit întrebări conform filtrelor selectate.</p>
-                    </div>
-                `;
-                return;
-            }
-
-            const myVotes = loadQVotes();
-
-            container.innerHTML = shown.map(q => {
-                const correctCount = q.options.filter(o => o.correct).length;
-                const isSelected = window.selectedQuestionIds.has(q.id);
-                const myVote = myVotes[q.id];
-                const likes = q.likes || 0;
-                const dislikes = q.dislikes || 0;
-
-                return `
-                    <div class="bg-slate-900 border ${isSelected ? 'border-amber-500' : 'border-slate-800'} rounded-2xl p-4 sm:p-5 space-y-4 hover:border-slate-700 transition-all shadow-md overflow-hidden">
-                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                            <div class="flex items-center gap-2 flex-wrap">
-                                <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="toggleSelectQuestion('${q.id}', this.checked)" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 cursor-pointer">
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">${escapeHtml(getSubjectLabel(q.subject))}</span>
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Anul ${q.year || 1}</span>
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Semestrul ${q.semester || 1}</span>
-                                ${correctCount > 1 ? '<span class="px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold"><i class="fa-solid fa-bolt mr-1"></i> Multi</span>' : ''}
-                            </div>
-                            <div class="flex items-center gap-1.5 w-full sm:w-auto justify-end flex-wrap">
-                                <button type="button" onclick="voteQuestion('${q.id}', 'LIKE')" aria-pressed="${myVote === 'LIKE'}" class="px-2.5 py-1.5 text-xs rounded-lg border transition-colors flex items-center gap-1 ${myVote === 'LIKE' ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}" title="Îmi place întrebarea">
-                                    <i class="${myVote === 'LIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-up"></i> <span>${likes}</span>
+    wrap.innerHTML = `
+        <table class="w-full text-left text-xs">
+            <thead>
+                <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                    <th class="py-2 pr-3">Utilizator</th>
+                    <th class="py-2 px-2">Serie</th>
+                    <th class="py-2 px-2">Ultima activitate</th>
+                    <th class="py-2 px-2 text-right">Răspunsuri</th>
+                    <th class="py-2 px-2 text-right">Sesiuni</th>
+                    <th class="py-2 px-2 text-right">Acuratețe</th>
+                    <th class="py-2 pl-2 text-right">Acțiuni suport</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+                ${users.map(u => {
+                    const hasBackup = u.backupExpiresAt && u.backupExpiresAt > now;
+                    const rem = hasBackup ? formatRemainingMs(u.backupExpiresAt - now) : '';
+                    return `<tr class="hover:bg-slate-800/40">
+                        <td class="py-2.5 pr-3 font-semibold text-white">${escapeHtml(u.username)}</td>
+                        <td class="py-2.5 px-2 text-slate-300">${escapeHtml(u.series)}</td>
+                        <td class="py-2.5 px-2 text-slate-400">${escapeHtml(formatRelativeTime(u.lastActiveAt))}</td>
+                        <td class="py-2.5 px-2 text-right font-semibold text-slate-200">${u.totalAnswers}</td>
+                        <td class="py-2.5 px-2 text-right text-slate-300">${u.sessionsCount}</td>
+                        <td class="py-2.5 px-2 text-right font-bold ${u.accuracy === null ? 'text-slate-500' : 'text-emerald-400'}">${u.accuracy !== null ? u.accuracy + '%' : '—'}</td>
+                        <td class="py-2.5 pl-2 text-right">
+                            <div class="flex items-center justify-end gap-1.5 flex-wrap">
+                                <button type="button" onclick="openAdminResetPinModal('${escapeHtml(u.id)}')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-lg font-semibold transition-all" title="Resetează PIN">
+                                    <i class="fa-solid fa-key mr-1"></i>PIN
                                 </button>
-                                <button type="button" onclick="voteQuestion('${q.id}', 'DISLIKE')" aria-pressed="${myVote === 'DISLIKE'}" class="px-2.5 py-1.5 text-xs rounded-lg border transition-colors flex items-center gap-1 ${myVote === 'DISLIKE' ? 'bg-red-500/20 border-red-500/50 text-red-300 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}" title="Nu mi se pare bună întrebarea">
-                                    <i class="${myVote === 'DISLIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-down"></i> <span>${dislikes}</span>
+                                <button type="button" onclick="openAdminResetUserStatsModal('${escapeHtml(u.id)}')" class="px-2.5 py-1 bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 border border-slate-700 rounded-lg font-semibold transition-all" title="Resetează statisticile utilizatorului">
+                                    <i class="fa-solid fa-eraser mr-1"></i>Reset
                                 </button>
-                                <button onclick="proposeEditQuestionModal('${q.id}')" class="px-2.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition-colors flex items-center gap-1" title="Propune o modificare">
-                                    <i class="fa-solid fa-lightbulb"></i> <span class="hidden sm:inline">Propune</span>
-                                </button>
-                                <button onclick="editQuestionModal('${q.id}')" class="px-2.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors flex items-center gap-1" title="Editează direct">
-                                    <i class="fa-solid fa-pen-to-square"></i> <span class="hidden sm:inline">Editează</span>
-                                </button>
-                                <button onclick="deleteQuestion('${q.id}')" class="px-2.5 py-1.5 text-xs bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg border border-red-500/30 transition-colors flex items-center gap-1" title="Șterge">
+                                ${hasBackup ? `<button type="button" onclick="adminRestoreUserStats('${escapeHtml(u.id)}')" class="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-lg font-semibold transition-all" title="Restaurează backup-ul șters (expiră în ${escapeHtml(rem)})">
+                                    <i class="fa-solid fa-rotate-left mr-1"></i>Backup (${escapeHtml(rem)})
+                                </button>` : ''}
+                                <button type="button" onclick="adminDeleteUser('${escapeHtml(u.id)}')" class="p-1.5 bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 border border-slate-700 rounded-lg transition-all" title="Șterge contul">
                                     <i class="fa-solid fa-trash-can"></i>
                                 </button>
                             </div>
-                        </div>
+                        </td>
+                    </tr>`;
+                }).join('')}
+            </tbody>
+        </table>
+    `;
+};
 
-                        <p class="text-white font-medium text-sm sm:text-base break-words">${escapeHtml(q.text)}</p>
+// Admin Reset User PIN Modal
+window.openAdminResetPinModal = function (userId) {
+    const u = window.adminAnalyticsData?.users?.find(x => x.id === userId);
+    if (!u) return;
+    document.getElementById('arp-user-id').value = u.id;
+    document.getElementById('arp-user-label').textContent = `Utilizator: ${u.username} (${u.series}). După salvare, sesiunile vechi ale acestui utilizator sunt deconectate automat.`;
+    document.getElementById('arp-pin-input').value = '';
+    document.getElementById('arp-result-box').classList.add('hidden');
+    document.getElementById('admin-reset-pin-modal').classList.remove('hidden');
+    setTimeout(() => document.getElementById('arp-pin-input').focus(), 40);
+};
 
-                        <div class="space-y-1.5 pl-2 border-l-2 border-slate-800">
-                            ${q.options.map((opt, oIdx) => `
-                                <div class="text-xs flex items-start gap-2 ${opt.correct ? 'text-emerald-400 font-semibold' : 'text-slate-400'} break-words">
-                                    <i class="fa-solid ${opt.correct ? 'fa-square-check text-emerald-400' : 'fa-square text-slate-600'} mt-0.5 shrink-0"></i>
-                                    <span class="break-words">${String.fromCharCode(65 + oIdx)}. ${escapeHtml(opt.text)}</span>
-                                </div>
-                            `).join('')}
-                        </div>
+window.closeAdminResetPinModal = function () {
+    document.getElementById('admin-reset-pin-modal').classList.add('hidden');
+};
 
-                        ${q.explanation ? `
-                            <div class="text-xs text-slate-400 bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 italic break-words">
-                                <strong class="text-amber-400 not-italic">Explicație:</strong> ${escapeHtml(q.explanation)}
-                            </div>
-                        ` : ''}
-                    </div>
-                `;
-            }).join('') + (filtered.length > shown.length ? `
-                <div class="text-center pt-2">
-                    <button onclick="showMoreQuestions()" class="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-400 rounded-xl text-sm font-semibold border border-slate-700">
-                        Arată încă ${Math.min(50, filtered.length - shown.length)} (mai sunt ${filtered.length - shown.length})
-                    </button>
-                </div>` : '');
-        };
+window.generateRandomAdminPin = function () {
+    const pin = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+    document.getElementById('arp-pin-input').value = pin;
+};
 
-        window.showMoreQuestions = function() {
-            window.bankLimit += 50;
-            renderQuestionsBank();
-        };
+window.submitAdminResetPin = async function () {
+    const userId = document.getElementById('arp-user-id').value;
+    const pin = document.getElementById('arp-pin-input').value.trim();
+    if (!/^\d{4}$/.test(pin)) return showToast('PIN-ul trebuie să aibă exact 4 cifre (0-9).', 'error');
+    await runAdminAction(async () => {
+        await api('adminResetUserPin', { userId, pin });
+        document.getElementById('arp-result-pin').textContent = pin;
+        document.getElementById('arp-result-box').classList.remove('hidden');
+        showToast('PIN-ul utilizatorului a fost resetat.', 'success');
+    });
+};
 
+window.copyAdminGeneratedPin = function () {
+    const pin = document.getElementById('arp-result-pin').textContent;
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(pin).then(() => showToast(`PIN-ul ${pin} a fost copiat.`, 'success'));
+    }
+};
 
-        window.renderProposalDiff = function(p) {
-            if (p.type !== 'EDIT' || !p.targetQuestionId) {
-                return `<div class="text-xs text-emerald-400 font-medium"><i class="fa-solid fa-plus-circle mr-1"></i> Propunere întrebare nouă completă.</div>`;
-            }
-            const original = window.questionsBank.find(q => q.id === p.targetQuestionId);
-            if (!original) return '<div class="text-xs text-slate-400 italic">Întrebarea originală a fost ștearsă sau nu mai există în baza de date.</div>';
+// Admin Reset User Stats Modal
+window.openAdminResetUserStatsModal = function (userId) {
+    const u = window.adminAnalyticsData?.users?.find(x => x.id === userId);
+    if (!u) return;
+    document.getElementById('arus-user-id').value = u.id;
+    document.getElementById('arus-user-label').textContent = `Resetezi statisticile și progresul pentru „${u.username}” (${u.series})?`;
+    document.getElementById('arus-backup-check').checked = true;
+    document.getElementById('admin-reset-stats-modal').classList.remove('hidden');
+};
 
-            let diffHtml = '<div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs overflow-x-auto"><div class="font-bold text-amber-400 mb-1 flex items-center gap-1.5"><i class="fa-solid fa-code-compare"></i> Comparație modificări față de varianta originală:</div>';
+window.closeAdminResetUserStatsModal = function () {
+    document.getElementById('admin-reset-stats-modal').classList.add('hidden');
+};
 
-            let hasChanges = false;
+window.submitAdminResetUserStats = async function () {
+    const userId = document.getElementById('arus-user-id').value;
+    const keepBackup = !!document.getElementById('arus-backup-check').checked;
+    await runAdminAction(async () => {
+        await api('adminResetUserStats', { userId, keepBackup });
+        closeAdminResetUserStatsModal();
+        await loadAdminAnalytics();
+        showToast(keepBackup ? 'Statisticile utilizatorului au fost resetate (backup 24h păstrat).' : 'Statisticile utilizatorului au fost șterse definitiv.', 'success');
+    });
+};
 
-            if (original.text !== p.text) {
-                hasChanges = true;
-                diffHtml += `<div class="space-y-1 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 break-words"><div class="text-amber-300 font-semibold">Text întrebare:</div>`;
-                diffHtml += `<div class="break-words"><span class="text-slate-500">Vechi:</span> <span class="text-red-400 line-through">${escapeHtml(original.text)}</span></div>`;
-                diffHtml += `<div class="break-words"><span class="text-slate-500">Nou:</span> <span class="text-emerald-400 font-semibold">${escapeHtml(p.text)}</span></div></div>`;
-            }
+window.adminRestoreUserStats = async function (userId) {
+    const u = window.adminAnalyticsData?.users?.find(x => x.id === userId);
+    if (!u || !confirm(`Restaurezi statisticile din backup-ul de 24h pentru „${u.username}”?`)) return;
+    await runAdminAction(async () => {
+        await api('adminRestoreUserStats', { userId });
+        await loadAdminAnalytics();
+        showToast(`Statisticile lui „${u.username}” au fost restaurate!`, 'success');
+    });
+};
 
-            const origExp = original.explanation || '';
-            const propExp = p.explanation || '';
-            if (origExp !== propExp) {
-                hasChanges = true;
-                diffHtml += `<div class="space-y-1 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 break-words"><div class="text-amber-300 font-semibold">Explicație juridică:</div>`;
-                diffHtml += `<div class="break-words"><span class="text-slate-500">Veche:</span> <span class="text-red-400 line-through">${escapeHtml(origExp || '(fără explicație)')}</span></div>`;
-                diffHtml += `<div class="break-words"><span class="text-slate-500">Nouă:</span> <span class="text-emerald-400 font-semibold">${escapeHtml(propExp || '(fără explicație)')}</span></div></div>`;
-            }
+window.adminDeleteUser = async function (userId) {
+    const u = window.adminAnalyticsData?.users?.find(x => x.id === userId);
+    if (!u || !confirm(`Ștergi definitiv contul „${u.username}” (${u.series}) și toate datele asociate?`)) return;
+    await runAdminAction(async () => {
+        await api('adminDeleteUser', { userId });
+        await loadAdminAnalytics();
+        showToast(`Contul „${u.username}” a fost șters.`, 'info');
+    });
+};
 
-            const origOpts = original.options || [];
-            const propOpts = p.options || [];
-            let optionsChanged = origOpts.length !== propOpts.length;
-            if (!optionsChanged) {
-                for (let i = 0; i < origOpts.length; i++) {
-                    if (origOpts[i].text !== propOpts[i].text || origOpts[i].correct !== propOpts[i].correct) {
-                        optionsChanged = true;
-                        break;
-                    }
-                }
-            }
+// =========================================================================
+// 13. ECRAN COMPLET ÎN QUIZ (fără bara site-ului, + orizontal/vertical pe mobil)
+// =========================================================================
+const FS_ORIENT_KEY = 'quiz_fs_orient';
+let fsOpen = false;
+let fsWantedOrient = localStorage.getItem(FS_ORIENT_KEY) || '';
+const fsEl = () => document.getElementById('tab-quiz-active');
+const fsIsTouch = () => matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) <= 900;
+const fsIsPortrait = () => window.innerHeight > window.innerWidth;
 
-            if (optionsChanged) {
-                hasChanges = true;
-                diffHtml += `<div class="space-y-1.5 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 break-words"><div class="text-amber-300 font-semibold">Variante de răspuns:</div>`;
-                const maxLen = Math.max(origOpts.length, propOpts.length);
-                for (let i = 0; i < maxLen; i++) {
-                    const optLetter = String.fromCharCode(65 + i);
-                    const oOpt = origOpts[i];
-                    const pOpt = propOpts[i];
+function updateFsOrientation() {
+    const el = fsEl();
+    if (!el || !fsOpen) return;
+    const orientWrap = document.getElementById('fs-orient');
+    if (orientWrap) {
+        orientWrap.classList.toggle('hidden', !fsIsTouch());
+        orientWrap.classList.toggle('flex', fsIsTouch());
+    }
+    const wantLand = fsWantedOrient === 'landscape';
+    const wantPort = fsWantedOrient === 'portrait';
+    document.getElementById('fs-landscape')?.classList.toggle('fs-active', wantLand);
+    document.getElementById('fs-portrait')?.classList.toggle('fs-active', wantPort);
+    el.classList.toggle('quiz-fs-rotate', wantLand && fsIsPortrait());
+}
 
-                    if (!oOpt) {
-                        diffHtml += `<div class="text-emerald-400 break-words">+ Adăugată [${optLetter}]: ${escapeHtml(pOpt.text)} (${pOpt.correct ? 'Corectă' : 'Greșită'})</div>`;
-                    } else if (!pOpt) {
-                        diffHtml += `<div class="text-red-400 break-words">- Ștearsă [${optLetter}]: ${escapeHtml(oOpt.text)}</div>`;
-                    } else {
-                        let optChanges = [];
-                        if (oOpt.text !== pOpt.text) {
-                            optChanges.push(`Text: <span class="text-red-400 line-through">${escapeHtml(oOpt.text)}</span> -> <span class="text-emerald-400">${escapeHtml(pOpt.text)}</span>`);
-                        }
-                        if (oOpt.correct !== pOpt.correct) {
-                            const oldStatus = oOpt.correct ? 'Corectă' : 'Greșită';
-                            const newStatus = pOpt.correct ? 'Corectă' : 'Greșită';
-                            optChanges.push(`Status: <span class="text-amber-400">${oldStatus}</span> -> <span class="text-emerald-400 font-bold">${newStatus}</span>`);
-                        }
-                        if (optChanges.length > 0) {
-                            diffHtml += `<div class="break-words"><span class="text-slate-300 font-bold">[${optLetter}]</span> ${optChanges.join(' | ')}</div>`;
-                        }
-                    }
-                }
-                diffHtml += `</div>`;
-            }
-
-            if (!hasChanges) {
-                diffHtml += `<div class="text-slate-400 italic">Nu s-au detectat modificări ale textului sau variantelor față de original.</div>`;
-            }
-
-            diffHtml += '</div>';
-            return diffHtml;
-        };
-
-        function getFilteredProposals() {
-            const searchVal = (document.getElementById('proposals-search')?.value || '').toLowerCase();
-            return window.proposalsBank.filter(p => {
-                const matchesText = p.text.toLowerCase().includes(searchVal);
-                const matchesExpl = p.explanation && p.explanation.toLowerCase().includes(searchVal);
-                const matchesNotes = p.proposalNotes && p.proposalNotes.toLowerCase().includes(searchVal);
-                const matchesSubject = p.subject && p.subject.toLowerCase().includes(searchVal);
-                return matchesText || matchesExpl || matchesNotes || matchesSubject;
-            });
+async function lockScreenOrientation(mode) {
+    try {
+        if (screen.orientation?.lock) {
+            if (mode === 'landscape') await screen.orientation.lock('landscape');
+            else if (mode === 'portrait') await screen.orientation.lock('portrait');
         }
+    } catch { }
+    updateFsOrientation();
+}
 
-        window.renderProposalsList = function() {
-            const container = document.getElementById('proposals-list-container');
-            if (!container) return;
+window.enterQuizFullscreen = async function () {
+    const el = fsEl();
+    if (!el) return;
+    fsOpen = true;
+    el.classList.add('quiz-fs');
+    document.body.classList.add('quiz-fs-open');
+    const toast = document.getElementById('toast-container');
+    if (toast) document.getElementById('quiz-fs-stage').appendChild(toast);
+    try {
+        const req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (req) await req.call(el);
+    } catch { }
+    if (fsIsTouch() && !fsWantedOrient) fsWantedOrient = 'landscape';
+    if (fsIsTouch() && fsWantedOrient) await lockScreenOrientation(fsWantedOrient);
+    else updateFsOrientation();
+};
 
-            const filteredProposals = getFilteredProposals();
+window.exitQuizFullscreen = function () {
+    if (!fsOpen) return;
+    fsOpen = false;
+    const el = fsEl();
+    if (el) el.classList.remove('quiz-fs', 'quiz-fs-rotate');
+    document.body.classList.remove('quiz-fs-open');
+    const toast = document.getElementById('toast-container');
+    if (toast) document.body.prepend(toast);
+    try { screen.orientation?.unlock?.(); } catch { }
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+        try { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch { }
+    }
+};
 
-            if (!filteredProposals || filteredProposals.length === 0) {
-                container.innerHTML = `
-                    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-400">
-                        <i class="fa-solid fa-lightbulb text-3xl text-amber-500/30 mb-2"></i>
-                        <p>Nu există propuneri de întrebări în așteptare conform căutării.</p>
-                    </div>
-                `;
-                return;
-            }
+window.setQuizOrientation = function (mode) {
+    fsWantedOrient = mode;
+    try { localStorage.setItem(FS_ORIENT_KEY, mode); } catch { }
+    lockScreenOrientation(mode);
+};
 
-            container.innerHTML = filteredProposals.map(p => {
-                const isEdit = p.type === 'EDIT';
-                const likes = p.likes || 0;
-                const dislikes = p.dislikes || 0;
-                const votedState = localStorage.getItem(`quiz_voted_proposal_${p.id}`);
+['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, () => {
+    if (fsOpen && !document.fullscreenElement && !document.webkitFullscreenElement) exitQuizFullscreen();
+}));
+window.addEventListener('resize', updateFsOrientation);
+window.addEventListener('orientationchange', updateFsOrientation);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && fsOpen) exitQuizFullscreen(); });
 
-                return `
-                    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 hover:border-amber-500/30 transition-all shadow-md overflow-hidden">
-                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                            <div class="flex items-center gap-2 flex-wrap">
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">${escapeHtml(getSubjectLabel(p.subject))}</span>
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Anul ${p.year || 1}</span>
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Semestrul ${p.semester || 1}</span>
-                                <span class="px-2.5 py-1 rounded-md text-xs font-bold ${isEdit ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'}">
-                                    ${isEdit ? '<i class="fa-solid fa-pen-to-square mr-1"></i> Modif.' : '<i class="fa-solid fa-plus mr-1"></i> Nouă'}
-                                </span>
-                            </div>
-                            <!-- Butoane acțiune responsive pe telefon -->
-                            <div class="flex items-center space-x-1.5 w-full sm:w-auto justify-end flex-wrap gap-y-1">
-                                <button onclick="editProposalModal('${p.id}')" class="px-2.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition-colors flex items-center gap-1" title="Editează propunerea">
-                                    <i class="fa-solid fa-pen-to-square"></i> <span class="hidden sm:inline">Editează</span>
-                                </button>
-                                <button onclick="approveProposal('${p.id}')" class="px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold rounded-lg transition-colors flex items-center gap-1" title="Aprobă">
-                                    <i class="fa-solid fa-check"></i> <span class="hidden sm:inline">Aprobă</span>
-                                </button>
-                                <button onclick="rejectProposal('${p.id}')" class="px-2.5 py-1.5 text-xs bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg border border-red-500/30 transition-colors flex items-center gap-1" title="Respinge">
-                                    <i class="fa-solid fa-xmark"></i> <span class="hidden sm:inline">Respinge</span>
-                                </button>
-                            </div>
-                        </div>
+// =========================================================================
+// 14. UTILITARE & PORNIRE
+// =========================================================================
+function shuffleArray(array) {
+    for (let i = array.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [array[i], array[j]] = [array[j], array[i]];
+    }
+}
 
-                        ${renderProposalDiff(p)}
+function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+}
 
-                        <p class="text-white font-medium text-sm sm:text-base break-words">${escapeHtml(p.text)}</p>
-
-                        <div class="space-y-1.5 pl-2 border-l-2 border-amber-500/40">
-                            ${p.options ? p.options.map((opt, oIdx) => `
-                                <div class="text-xs flex items-start gap-2 ${opt.correct ? 'text-emerald-400 font-semibold' : 'text-slate-400'} break-words">
-                                    <i class="fa-solid ${opt.correct ? 'fa-square-check text-emerald-400' : 'fa-square text-slate-600'} mt-0.5 shrink-0"></i>
-                                    <span class="break-words">${String.fromCharCode(65 + oIdx)}. ${escapeHtml(opt.text)}</span>
-                                </div>
-                            `).join('') : ''}
-                        </div>
-
-                        ${p.explanation ? `
-                            <div class="text-xs text-slate-400 bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 italic break-words">
-                                <strong class="text-amber-400 not-italic">Explicație propusă:</strong> ${escapeHtml(p.explanation)}
-                            </div>
-                        ` : ''}
-
-                        ${p.proposalNotes ? `
-                            <div class="text-xs text-amber-200 bg-amber-950/40 p-3 rounded-xl border border-amber-500/30 break-words">
-                                <strong class="text-amber-400"><i class="fa-solid fa-note-sticky mr-1"></i> Notițe / Motiv:</strong> ${escapeHtml(p.proposalNotes)}
-                            </div>
-                        ` : ''}
-
-                        <div class="flex items-center justify-between pt-3 border-t border-slate-800 text-xs flex-wrap gap-2">
-                            <div class="flex items-center gap-2">
-                                <button onclick="voteProposal('${p.id}', 'LIKE')" class="px-3 py-1.5 rounded-lg border transition-all flex items-center gap-1.5 ${votedState === 'LIKE' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 font-bold' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'}">
-                                    <i class="fa-solid fa-thumbs-up"></i> Like (${likes})
-                                </button>
-                                <button onclick="voteProposal('${p.id}', 'DISLIKE')" class="px-3 py-1.5 rounded-lg border transition-all flex items-center gap-1.5 ${votedState === 'DISLIKE' ? 'bg-red-500/20 border-red-500 text-red-300 font-bold' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'}">
-                                    <i class="fa-solid fa-thumbs-down"></i> Dislike (${dislikes})
-                                </button>
-                            </div>
-                            ${votedState ? `<span class="text-amber-400 italic"><i class="fa-solid fa-circle-check mr-1"></i> Ai votat (${votedState})</span>` : '<span class="text-slate-500">O singură votare</span>'}
-                        </div>
-                    </div>
-                `;
-            }).join('');
-        };
-
-
-
-        window.voteProposal = async function(pId, voteType) {
-            const voteKey = `quiz_voted_proposal_${pId}`;
-            const existingVote = localStorage.getItem(voteKey);
-            if (existingVote) {
-                showToast(`Ai votat deja (${existingVote}) la această propunere!`, "warning");
-                return;
-            }
-            try {
-                const res = await api('voteProposal', { id: pId, vote: voteType });
-                const proposal = window.proposalsBank.find(p => p.id === pId);
-                if (proposal) { proposal.likes = res.likes; proposal.dislikes = res.dislikes; }
-                localStorage.setItem(voteKey, voteType);
-                renderProposalsList();
-                showToast("Votul tău a fost înregistrat!", "success");
-            } catch (err) {
-                showToast(err.message || 'Votul nu a putut fi înregistrat.', 'error');
-            }
-        };
-
-        window.saveQuestionForm = async function(e) {
-            e.preventDefault();
-            const year = parseInt(document.getElementById('form-q-year').value, 10);
-            const semester = parseInt(document.getElementById('form-q-sem').value, 10);
-            const subject = document.getElementById('form-q-subject').value;
-            const text = document.getElementById('form-q-text').value.trim();
-            const explanation = document.getElementById('form-q-explanation').value.trim();
-            const proposalNotes = document.getElementById('form-q-proposal-notes').value.trim();
-            const targetEditId = document.getElementById('form-target-edit-id').value;
-            const existingProposalId = document.getElementById('form-proposal-id').value;
-
-            const options = [];
-            let hasCorrect = false;
-            document.querySelectorAll('.option-row-item').forEach(row => {
-                const t = row.querySelector('.opt-text-input').value.trim();
-                const c = row.querySelector('.opt-correct-checkbox').checked;
-                if (t) {
-                    options.push({ text: t, correct: c });
-                    if (c) hasCorrect = true;
-                }
-            });
-
-            if (options.length < 2) { showToast("Introduceți cel puțin 2 variante de răspuns!", "warning"); return; }
-            if (!hasCorrect) { showToast("Bifați cel puțin o variantă corectă!", "warning"); return; }
-            if (!subject) { showToast("Alege o categorie pentru întrebare.", "warning"); return; }
-
-            const submitBtn = document.getElementById('modal-submit-btn');
-            const label = submitBtn.textContent;
-            submitBtn.disabled = true;
-            submitBtn.textContent = 'Se salvează…';
-            try {
-                if (!window.isProposalModalMode) {
-                    // Modificare directă (administrator)
-                    const qId = document.getElementById('form-q-id').value;
-                    const res = await adminCall("Modificarea directă a întrebării este protejată. Introduceți parola de administrator:",
-                        'saveQuestion', { question: { id: qId || undefined, subject, year, semester, text, options, explanation } });
-                    if (!res) return;
-                    closeQuestionModal();
-                    await loadAll();
-                    showToast("Întrebarea a fost actualizată cu succes!", "success");
-                    return;
-                }
-
-                // Propunere (oricine); administratorul o aprobă
-                try {
-                    await api('saveProposal', { proposal: {
-                        id: existingProposalId || undefined, subject, year, semester, text, options, explanation,
-                        proposalNotes, targetQuestionId: targetEditId || null
-                    } });
-                } catch (err) {
-                    showToast(err.message || 'Propunerea nu a putut fi trimisă.', 'error');
-                    return;
-                }
-                closeQuestionModal();
-                await loadAll();
-                showToast("Propunerea ta a fost trimisă cu succes spre moderare!", "success");
-                switchTab('proposals');
-            } finally {
-                submitBtn.disabled = false;
-                submitBtn.textContent = label;
-            }
-        };
-
-        window.proposeEditQuestionModal = function(qId) {
-            const q = window.questionsBank.find(item => item.id === qId);
-            if (!q) return;
-            window.openQuestionModal(true, q, null, qId);
-            document.getElementById('modal-title').innerHTML = `<i class="fa-solid fa-lightbulb text-amber-400"></i> Propune Modificare pentru Această Grilă`;
-        };
-
-
-        window.openQuestionModal = function(isNew = true, questionData = null, proposalId = null, targetEditId = null) {
-            window.isProposalModalMode = isNew;
-            const modal = document.getElementById('question-modal');
-            const titleEl = document.getElementById('modal-title');
-            const submitBtn = document.getElementById('modal-submit-btn');
-
-            document.getElementById('form-q-id').value = questionData?.id || '';
-            document.getElementById('form-target-edit-id').value = targetEditId || '';
-            document.getElementById('form-proposal-id').value = proposalId || '';
-
-            buildYearOptions(document.getElementById('form-q-year'), questionData?.year || document.getElementById('cfg-year')?.value || 1, false);
-            document.getElementById('form-q-sem').value = questionData?.semester || 1;
-            renderCategoryOptions(document.getElementById('form-q-subject'), false, document.getElementById('form-q-year').value, document.getElementById('form-q-sem').value, questionData?.subject);
-
-            document.getElementById('form-q-text').value = questionData?.text || '';
-            document.getElementById('form-q-explanation').value = questionData?.explanation || '';
-            document.getElementById('form-q-proposal-notes').value = questionData?.proposalNotes || '';
-
-            const optionsContainer = document.getElementById('modal-options-list');
-            optionsContainer.innerHTML = '';
-
-            const initialOptions = questionData?.options || [
-                { text: "", correct: false },
-                { text: "", correct: false },
-                { text: "", correct: false }
-            ];
-
-            initialOptions.forEach((opt, idx) => {
-                addOptionRowModal(opt.text, opt.correct);
-            });
-
-            if (isNew) {
-                titleEl.innerHTML = `<i class="fa-solid fa-lightbulb text-amber-400"></i> Propune Întrebare Grilă / Modificare`;
-                submitBtn.textContent = "Trimite Propunerea";
-            } else {
-                titleEl.innerHTML = `<i class="fa-solid fa-pen-to-square text-amber-400"></i> Editează Întrebarea`;
-                submitBtn.textContent = "Salvează Modificările";
-            }
-
-            modal.classList.remove('hidden');
-        };
-
-        window.closeQuestionModal = function() {
-            document.getElementById('question-modal').classList.add('hidden');
-        };
-
-        window.addOptionRowModal = function(text = "", correct = false) {
-            const container = document.getElementById('modal-options-list');
-            const currentRows = container.children.length;
-            if (currentRows >= 6) {
-                showToast("Maximum 6 variante de răspuns permise.", "warning");
-                return;
-            }
-
-            const rowIdx = currentRows;
-            const letter = String.fromCharCode(65 + rowIdx);
-            const rowDiv = document.createElement('div');
-            rowDiv.className = "flex items-center gap-2 option-row-item";
-            rowDiv.innerHTML = `
-                <span class="w-7 h-7 rounded-lg bg-slate-950 border border-slate-700 flex items-center justify-center text-xs font-bold text-amber-400 shrink-0">${letter}</span>
-                <input type="text" value="${escapeHtml(text)}" placeholder="Text variantă ${letter}..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none opt-text-input" required>
-                <label class="flex items-center gap-1.5 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl cursor-pointer hover:border-emerald-500 transition-colors shrink-0">
-                    <input type="checkbox" ${correct ? 'checked' : ''} class="w-4 h-4 rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 accent-emerald-500 opt-correct-checkbox">
-                    <span class="text-xs text-slate-300 font-medium">Corectă</span>
-                </label>
-                ${currentRows >= 2 ? `<button type="button" onclick="this.parentElement.remove(); updateOptionsCountLabel();" class="p-2 text-red-400 hover:text-red-300 transition-colors"><i class="fa-solid fa-trash-can"></i></button>` : '<div class="w-8"></div>'}
-            `;
-            container.appendChild(rowDiv);
-            updateOptionsCountLabel();
-        };
-
-        function updateOptionsCountLabel() {
-            const count = document.querySelectorAll('.option-row-item').length;
-            const label = document.getElementById('options-count-label');
-            if (label) label.textContent = `${count} / 6 opțiuni`;
-        }
-
-
-        window.proposeCurrentQuizQuestion = function() {
-            const quiz = window.currentQuiz;
-            const q = quiz.questions[quiz.currentIndex];
-            if (!q) return;
-            window.openQuestionModal(true, q, null, q.id);
-        };
-
-
-
-        window.editQuestionModal = async function(qId) {
-            if (!(await requireAdmin("Editarea directă este protejată. Introduceți parola de administrator:"))) {
-                showToast("Autentificare necesară.", "error");
-                return;
-            }
-            const q = window.questionsBank.find(item => item.id === qId);
-            if (!q) return;
-            window.isProposalModalMode = false;
-            window.openQuestionModal(false, q);
-        };
-
-
-        window.editProposalModal = function(pId) {
-            const p = window.proposalsBank.find(item => item.id === pId);
-            if (!p) return;
-            window.openQuestionModal(true, p, pId, p.targetQuestionId);
-        };
-
-
-
-        window.approveProposal = async function(pId) {
-            const res = await adminCall("Aprobarea propunerilor este protejată. Introduceți parola de administrator:", 'approveProposal', { id: pId });
-            if (!res) return;
-            await loadAll();
-            showToast("Propunerea a fost aprobată și integrată în baza de date!", "success");
-        };
-
-        window.rejectProposal = async function(pId) {
-            if (!(await requireAdmin("Respingerea propunerilor este protejată. Introduceți parola de administrator:"))) {
-                showToast("Autentificare necesară.", "error");
-                return;
-            }
-            if (!confirm("Sigur doriți să respingeți această propunere?")) return;
-            const res = await adminCall('', 'rejectProposal', { id: pId });
-            if (!res) return;
-            await loadAll();
-            showToast("Propunerea a fost respinsă și ștearsă.", "info");
-        };
-
-
-
-        // Keyboard Shortcuts Handler (1-6, A-F, Enter)
-        document.addEventListener('keydown', (e) => {
-            const activeTab = document.getElementById('tab-quiz-active');
-            if (!activeTab || activeTab.classList.contains('hidden')) return;
-
-            const targetTag = (e.target.tagName || '').toLowerCase();
-            if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select') return;
-
-            const key = e.key.toUpperCase();
-            
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                if (!window.currentQuiz.answered) {
-                    submitCurrentAnswer();
-                } else {
-                    nextQuestion();
-                }
-                return;
-            }
-
-            let index = -1;
-            if (['1', '2', '3', '4', '5', '6'].includes(key)) {
-                index = parseInt(key, 10) - 1;
-            } else if (['A', 'B', 'C', 'D', 'E', 'F'].includes(key)) {
-                index = key.charCodeAt(0) - 65;
-            }
-
-            if (index >= 0) {
-                const quiz = window.currentQuiz;
-                const currentQ = quiz.questions[quiz.currentIndex];
-                if (currentQ && index < currentQ.preparedOptions.length) {
-                    e.preventDefault();
-                    toggleOptionSelection(index);
-                }
-            }
-        });
-
-
-        function escapeHtml(str) {
-            if (!str) return '';
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
-
-
-        // ---------- Pornire ----------
-        renderSubjectSelects();
-        updateAdminUI();
-        initQuizFullscreen();
-        restoreCfgCount();
-        updateCfgSummary();
-        loadAll();
+window.addEventListener('DOMContentLoaded', () => {
+    applySavedCfgPrefs();
+    applySubjectCatalog(DEFAULT_SUBJECT_CATALOG);
+    fetchData();
+});
