@@ -7,13 +7,15 @@ import { HttpError, json, handle, checkOrigin, requireId, sleep } from '../_lib/
 import {
   ensureQuizSchema, hmacHex, makePasswordRecord, checkPasswordRecord,
   sessionCookie, clearCookie, readCookie, COOKIE, SESSION_SECONDS,
+  USER_COOKIE, USER_SESSION_SECONDS, BACKUP_TTL_MS, userSessionCookie, clearUserCookie,
   normalizeQuestion, normalizeCategories, normalizeSubject, cleanNotes,
+  normalizeUsername, normalizeSeries, requirePin, emptyUserData, normalizeUserData,
   newId, validId, toQuestion, toProposal,
 } from '../_lib/quiz.js';
 
 const safeParse = text => { try { return JSON.parse(text); } catch { return null; } };
 
-// ---------- autentificare ----------
+// ---------- autentificare administrator ----------
 
 // „Amprenta” parolei curente: se schimbă când se schimbă parola, deci sesiunile vechi încetează să mai fie valide.
 async function adminFingerprint({ db, env, secret }) {
@@ -89,11 +91,207 @@ async function actionChangePassword(ctx) {
   return json({ success: true, isAdmin: true }, 200, { 'Set-Cookie': await newSessionCookie(ctx) });
 }
 
+// ---------- autentificare utilizatori (nume + serie + PIN 4 cifre) ----------
+
+async function purgeExpiredBackups(db) {
+  await db(
+    `UPDATE qz_users SET reset_backup = NULL, reset_backup_expires_at = NULL
+     WHERE reset_backup_expires_at IS NOT NULL AND reset_backup_expires_at <= $1`,
+    [Date.now()]
+  );
+}
+
+async function userFingerprint(secret, pinHash) {
+  return (await hmacHex(secret, `upv:${pinHash}`)).slice(0, 16);
+}
+
+async function newUserSessionCookie(ctx, userId, pinHash) {
+  const pv = await userFingerprint(ctx.secret, pinHash);
+  const token = await signToken({ t: 'quiz_user', uid: userId, pv, exp: Math.floor(Date.now() / 1000) + USER_SESSION_SECONDS }, ctx.secret);
+  return userSessionCookie(token);
+}
+
+async function getCurrentUserRow(ctx) {
+  const payload = await verifyToken(readCookie(ctx.request, USER_COOKIE), ctx.secret, 'quiz_user');
+  if (!payload || !validId(payload.uid)) return null;
+  const [row] = await ctx.db(
+    `SELECT id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at
+     FROM qz_users WHERE id = $1`,
+    [payload.uid]
+  );
+  if (!row) return null;
+  const current = await userFingerprint(ctx.secret, row.pin_hash);
+  return payload.pv === current ? row : null;
+}
+
+async function requireUser(ctx) {
+  const row = await getCurrentUserRow(ctx);
+  if (!row) throw new HttpError(401, 'Sesiunea ta a expirat sau nu ești conectat. Conectează-te din nou.');
+  return row;
+}
+
+function formatClientUser(row, now = Date.now()) {
+  const expires = Number(row.reset_backup_expires_at) || 0;
+  const hasBackup = !!(row.reset_backup && expires > now);
+  return {
+    id: row.id,
+    username: row.username,
+    series: row.series,
+    createdAt: Number(row.created_at) || now,
+    lastActiveAt: Number(row.last_active_at) || now,
+    backupExpiresAt: hasBackup ? expires : null,
+    data: normalizeUserData(safeParse(row.data)),
+  };
+}
+
+async function actionUserRegister(ctx) {
+  const username = normalizeUsername(ctx.body.username);
+  const series = normalizeSeries(ctx.body.series);
+  const pin = requirePin(ctx.body.pin);
+  const usernameLower = username.toLowerCase();
+
+  const [existing] = await ctx.db(`SELECT 1 AS x FROM qz_users WHERE username_lower = $1`, [usernameLower]);
+  if (existing) throw new HttpError(409, 'Acest nume de utilizator există deja. Alege altul sau conectează-te.');
+
+  const initialData = normalizeUserData(ctx.body.initialData);
+  const serialized = JSON.stringify(initialData);
+  if (serialized.length > 900000) throw new HttpError(400, 'Datele de progres sunt prea mari.');
+
+  const id = newId('u');
+  const now = Date.now();
+  const pinHash = await makePasswordRecord(ctx.secret, pin);
+
+  const [row] = await ctx.db(
+    `INSERT INTO qz_users (id, username, username_lower, series, pin_hash, data, created_at, last_active_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+     RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
+    [id, username, usernameLower, series, pinHash, serialized, now]
+  );
+  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, id, pinHash) });
+}
+
+async function actionUserLogin(ctx) {
+  const username = normalizeUsername(ctx.body.username);
+  const pin = requirePin(ctx.body.pin);
+  const [row] = await ctx.db(
+    `SELECT id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at
+     FROM qz_users WHERE username_lower = $1`,
+    [username.toLowerCase()]
+  );
+  if (!row || !(await checkPasswordRecord(ctx.secret, row.pin_hash, pin))) {
+    await sleep(600);
+    throw new HttpError(401, 'Nume de utilizator sau PIN incorect.');
+  }
+  await purgeExpiredBackups(ctx.db);
+  const now = Date.now();
+  await ctx.db(`UPDATE qz_users SET last_active_at = $2 WHERE id = $1`, [row.id, now]);
+  row.last_active_at = now;
+  if (Number(row.reset_backup_expires_at) <= now) {
+    row.reset_backup = null;
+    row.reset_backup_expires_at = null;
+  }
+  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, row.id, row.pin_hash) });
+}
+
+async function actionUserLogout() {
+  return json({ success: true }, 200, { 'Set-Cookie': clearUserCookie() });
+}
+
+async function actionUserUpdateProfile(ctx) {
+  const row = await requireUser(ctx);
+  const series = ctx.body.series !== undefined ? normalizeSeries(ctx.body.series) : row.series;
+  let pinHash = row.pin_hash;
+  let pinChanged = false;
+
+  if (ctx.body.newPin !== undefined && String(ctx.body.newPin).trim() !== '') {
+    const currentPin = requirePin(ctx.body.currentPin);
+    const newPin = requirePin(ctx.body.newPin);
+    if (!(await checkPasswordRecord(ctx.secret, row.pin_hash, currentPin))) {
+      await sleep(600);
+      throw new HttpError(403, 'PIN-ul actual este incorect.');
+    }
+    pinHash = await makePasswordRecord(ctx.secret, newPin);
+    pinChanged = true;
+  }
+
+  const now = Date.now();
+  const [updated] = await ctx.db(
+    `UPDATE qz_users SET series = $2, pin_hash = $3, last_active_at = $4 WHERE id = $1
+     RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
+    [row.id, series, pinHash, now]
+  );
+  if (pinChanged) {
+    return json({ success: true, user: formatClientUser(updated, now) }, 200, {
+      'Set-Cookie': await newUserSessionCookie(ctx, updated.id, updated.pin_hash),
+    });
+  }
+  return { success: true, user: formatClientUser(updated, now) };
+}
+
+async function actionSaveUserState(ctx) {
+  const row = await requireUser(ctx);
+  const cleanData = normalizeUserData(ctx.body.data);
+  const serialized = JSON.stringify(cleanData);
+  if (serialized.length > 900000) throw new HttpError(400, 'Datele de progres depășesc limita permisă.');
+  await ctx.db(`UPDATE qz_users SET data = $2, last_active_at = $3 WHERE id = $1`, [row.id, serialized, Date.now()]);
+  return { success: true };
+}
+
+async function actionUserResetStats(ctx) {
+  const row = await requireUser(ctx);
+  await purgeExpiredBackups(ctx.db);
+  const keepBackup = ctx.body.keepBackup !== false;
+  const currentData = normalizeUserData(safeParse(row.data));
+  const nextData = emptyUserData();
+  nextData.bookmarks = currentData.bookmarks; // marcajele personale rămân intacte
+  const now = Date.now();
+
+  const backupJson = keepBackup ? JSON.stringify(currentData) : null;
+  const backupExpiresAt = keepBackup ? now + BACKUP_TTL_MS : null;
+
+  const [updated] = await ctx.db(
+    `UPDATE qz_users
+     SET data = $2, reset_backup = $3, reset_backup_expires_at = $4, last_active_at = $5
+     WHERE id = $1
+     RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
+    [row.id, JSON.stringify(nextData), backupJson, backupExpiresAt, now]
+  );
+  return { success: true, user: formatClientUser(updated, now) };
+}
+
+async function actionUserRestoreStats(ctx) {
+  const row = await requireUser(ctx);
+  await purgeExpiredBackups(ctx.db);
+  const [fresh] = await ctx.db(
+    `SELECT id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at
+     FROM qz_users WHERE id = $1`,
+    [row.id]
+  );
+  const now = Date.now();
+  if (!fresh?.reset_backup || Number(fresh.reset_backup_expires_at) <= now) {
+    throw new HttpError(404, 'Nu mai există un backup disponibil (perioada de 24 de ore a expirat).');
+  }
+  const restored = normalizeUserData(safeParse(fresh.reset_backup));
+  const current = normalizeUserData(safeParse(fresh.data));
+  // Păstrăm și marcajele adăugate între timp
+  restored.bookmarks = [...new Set([...restored.bookmarks, ...current.bookmarks])].slice(0, 5000);
+
+  const [updated] = await ctx.db(
+    `UPDATE qz_users
+     SET data = $2, reset_backup = NULL, reset_backup_expires_at = NULL, last_active_at = $3
+     WHERE id = $1
+     RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
+    [row.id, JSON.stringify(restored), now]
+  );
+  return { success: true, user: formatClientUser(updated, now) };
+}
+
 // ---------- încărcarea datelor (o singură cerere) ----------
 
 async function actionBootstrap(ctx) {
   const { db } = ctx;
-  const [qRows, pRows, sRows, derived, fingerprint] = await Promise.all([
+  await purgeExpiredBackups(db);
+  const [qRows, pRows, sRows, derived, fingerprint, userRow] = await Promise.all([
     db(`SELECT id, subject, year, semester, text, explanation, options, likes, dislikes FROM qz_questions ORDER BY created_at ASC, id ASC`),
     db(`SELECT id, type, target_id, subject, year, semester, text, explanation, options, notes, likes, dislikes, created_at
         FROM qz_proposals ORDER BY created_at DESC, id ASC`),
@@ -101,6 +299,7 @@ async function actionBootstrap(ctx) {
     db(`SELECT subject, MIN(year)::int AS y, MIN(semester)::int AS s1, MAX(semester)::int AS s2
         FROM qz_questions GROUP BY subject ORDER BY subject`),
     adminFingerprint(ctx),
+    getCurrentUserRow(ctx),
   ]);
   // Categoriile salvate + cele care apar doar în întrebări (ca să poată fi alese la exersare).
   const subjects = normalizeCategories(safeParse(sRows[0]?.value));
@@ -112,12 +311,254 @@ async function actionBootstrap(ctx) {
       semester: Number(d.s1) === Number(d.s2) ? String(d.s1) : 'ALL',
     });
   }
+  const now = Date.now();
   return {
     questions: qRows.map(toQuestion),
     proposals: pRows.map(toProposal),
     subjects,
     isAdmin: await sessionIsAdmin(ctx, fingerprint),
+    user: userRow ? formatClientUser(userRow, now) : null,
   };
+}
+
+// ---------- analitică platformă & gestiune utilizatori (doar administrator) ----------
+
+async function actionAdminAnalytics(ctx) {
+  await requireAdmin(ctx);
+  await purgeExpiredBackups(ctx.db);
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const cutoff7d = now - 7 * dayMs;
+  const cutoff30d = now - 30 * dayMs;
+
+  const [userRows, qRows, pCountRows, sRows] = await Promise.all([
+    ctx.db(`SELECT id, username, series, data, reset_backup IS NOT NULL AS has_backup, reset_backup_expires_at, created_at, last_active_at
+            FROM qz_users ORDER BY last_active_at DESC, username_lower ASC`),
+    ctx.db(`SELECT subject, explanation, likes, dislikes FROM qz_questions`),
+    ctx.db(`SELECT COUNT(*)::int AS n FROM qz_proposals`),
+    ctx.db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
+  ]);
+
+  const catalog = normalizeCategories(safeParse(sRows[0]?.value));
+  const subjectLabels = Object.fromEntries(catalog.map(c => [c.code, c.label]));
+
+  const subjectMap = new Map();
+  const ensureSubject = code => {
+    const k = normalizeSubject(code) || 'GENERAL';
+    if (!subjectMap.has(k)) {
+      subjectMap.set(k, {
+        code: k, label: subjectLabels[k] || k,
+        questionCount: 0, withExplanation: 0, likes: 0, dislikes: 0,
+        answers: 0, correct: 0, uniqueUsers: 0,
+      });
+    }
+    return subjectMap.get(k);
+  };
+  for (const c of catalog) ensureSubject(c.code);
+
+  let questionsWithExplanation = 0;
+  let questionsWithDislikes = 0;
+  for (const q of qRows) {
+    const sub = ensureSubject(q.subject);
+    sub.questionCount++;
+    const hasExp = !!(q.explanation && String(q.explanation).trim());
+    if (hasExp) { sub.withExplanation++; questionsWithExplanation++; }
+    const d = Number(q.dislikes) || 0;
+    const l = Number(q.likes) || 0;
+    sub.likes += l;
+    sub.dislikes += d;
+    if (d > 0) questionsWithDislikes++;
+  }
+
+  // Ultimele 14 zile (UTC/ISO) pentru graficul de activitate
+  const dailyMap = new Map();
+  const dailyList = [];
+  for (let i = 13; i >= 0; i--) {
+    const dt = new Date(now - i * dayMs);
+    const key = dt.toISOString().slice(0, 10);
+    const entry = { date: key, label: `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}`, sessions: 0, answers: 0 };
+    dailyMap.set(key, entry);
+    dailyList.push(entry);
+  }
+
+  const seriesMap = new Map();
+  const ensureSeries = name => {
+    const key = name || 'Nespecificată';
+    if (!seriesMap.has(key)) seriesMap.set(key, { series: key, users: 0, active7d: 0, answers: 0, correct: 0, sessions: 0 });
+    return seriesMap.get(key);
+  };
+
+  let active7d = 0;
+  let active30d = 0;
+  let totalAnswers = 0;
+  let totalCorrect = 0;
+  let totalSessions = 0;
+  let totalSessionQuestions = 0;
+  let examSessions = 0;
+  let practiceSessions = 0;
+
+  const usersSummary = [];
+
+  for (const u of userRows) {
+    const lastActive = Number(u.last_active_at) || 0;
+    const isA7 = lastActive >= cutoff7d;
+    const isA30 = lastActive >= cutoff30d;
+    if (isA7) active7d++;
+    if (isA30) active30d++;
+
+    const parsed = normalizeUserData(safeParse(u.data));
+    const subjectsObj = parsed.stats.subjects || {};
+    const sessionsArr = parsed.stats.sessions || [];
+
+    let uAnswers = 0;
+    let uCorrect = 0;
+    let subjectsActive = 0;
+
+    for (const [code, st] of Object.entries(subjectsObj)) {
+      const sCount = Number(st.s) || 0;
+      const cCount = Number(st.c) || 0;
+      if (sCount <= 0) continue;
+      subjectsActive++;
+      uAnswers += sCount;
+      uCorrect += cCount;
+      const sub = ensureSubject(code);
+      sub.answers += sCount;
+      sub.correct += cCount;
+      sub.uniqueUsers++;
+    }
+
+    for (const sess of sessionsArr) {
+      totalSessions++;
+      totalSessionQuestions += Number(sess.total) || 0;
+      if (sess.mode === 'exam') examSessions++; else practiceSessions++;
+      const dayKey = new Date(sess.t).toISOString().slice(0, 10);
+      const dayEntry = dailyMap.get(dayKey);
+      if (dayEntry) {
+        dayEntry.sessions++;
+        dayEntry.answers += Number(sess.total) || 0;
+      }
+    }
+
+    totalAnswers += uAnswers;
+    totalCorrect += uCorrect;
+
+    const ser = ensureSeries(u.series);
+    ser.users++;
+    if (isA7) ser.active7d++;
+    ser.answers += uAnswers;
+    ser.correct += uCorrect;
+    ser.sessions += sessionsArr.length;
+
+    const expires = Number(u.reset_backup_expires_at) || 0;
+    usersSummary.push({
+      id: u.id,
+      username: u.username,
+      series: u.series,
+      createdAt: Number(u.created_at) || 0,
+      lastActiveAt: lastActive,
+      totalAnswers: uAnswers,
+      accuracy: uAnswers ? Math.round((uCorrect / uAnswers) * 100) : null,
+      sessionsCount: sessionsArr.length,
+      subjectsActive,
+      backupExpiresAt: u.has_backup && expires > now ? expires : null,
+    });
+  }
+
+  const bySubject = [...subjectMap.values()]
+    .map(s => ({
+      ...s,
+      accuracy: s.answers ? Math.round((s.correct / s.answers) * 100) : null,
+      explanationPct: s.questionCount ? Math.round((s.withExplanation / s.questionCount) * 100) : 0,
+      answersPerQuestion: s.questionCount ? Number((s.answers / s.questionCount).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.answers - a.answers || b.questionCount - a.questionCount);
+
+  const bySeries = [...seriesMap.values()]
+    .map(s => ({ ...s, accuracy: s.answers ? Math.round((s.correct / s.answers) * 100) : null }))
+    .sort((a, b) => b.users - a.users || a.series.localeCompare(b.series, 'ro'));
+
+  return {
+    overview: {
+      totalUsers: userRows.length,
+      active7d,
+      active30d,
+      totalAnswers,
+      totalCorrect,
+      accuracy: totalAnswers ? Math.round((totalCorrect / totalAnswers) * 100) : null,
+      totalSessions,
+      examSessions,
+      practiceSessions,
+      avgSessionLength: totalSessions ? Math.round(totalSessionQuestions / totalSessions) : 0,
+      totalQuestions: qRows.length,
+      questionsWithExplanation,
+      questionsWithDislikes,
+      pendingProposals: Number(pCountRows[0]?.n) || 0,
+    },
+    bySubject,
+    bySeries,
+    dailyActivity: dailyList,
+    users: usersSummary,
+  };
+}
+
+async function actionAdminResetUserPin(ctx) {
+  await requireAdmin(ctx);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const pin = requirePin(ctx.body.pin);
+  const pinHash = await makePasswordRecord(ctx.secret, pin);
+  const rows = await ctx.db(`UPDATE qz_users SET pin_hash = $2 WHERE id = $1 RETURNING id, username`, [userId, pinHash]);
+  if (!rows.length) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  return { success: true, username: rows[0].username };
+}
+
+async function actionAdminResetUserStats(ctx) {
+  await requireAdmin(ctx);
+  await purgeExpiredBackups(ctx.db);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const keepBackup = ctx.body.keepBackup !== false;
+  const [row] = await ctx.db(`SELECT id, data FROM qz_users WHERE id = $1`, [userId]);
+  if (!row) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+
+  const currentData = normalizeUserData(safeParse(row.data));
+  const nextData = emptyUserData();
+  nextData.bookmarks = currentData.bookmarks;
+  const now = Date.now();
+  const backupJson = keepBackup ? JSON.stringify(currentData) : null;
+  const backupExpiresAt = keepBackup ? now + BACKUP_TTL_MS : null;
+
+  await ctx.db(
+    `UPDATE qz_users SET data = $2, reset_backup = $3, reset_backup_expires_at = $4 WHERE id = $1`,
+    [userId, JSON.stringify(nextData), backupJson, backupExpiresAt]
+  );
+  return { success: true, backupExpiresAt };
+}
+
+async function actionAdminRestoreUserStats(ctx) {
+  await requireAdmin(ctx);
+  await purgeExpiredBackups(ctx.db);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const [row] = await ctx.db(`SELECT id, data, reset_backup, reset_backup_expires_at FROM qz_users WHERE id = $1`, [userId]);
+  if (!row) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  const now = Date.now();
+  if (!row.reset_backup || Number(row.reset_backup_expires_at) <= now) {
+    throw new HttpError(404, 'Backup-ul de 24h a expirat sau nu există.');
+  }
+  const restored = normalizeUserData(safeParse(row.reset_backup));
+  const current = normalizeUserData(safeParse(row.data));
+  restored.bookmarks = [...new Set([...restored.bookmarks, ...current.bookmarks])].slice(0, 5000);
+  await ctx.db(
+    `UPDATE qz_users SET data = $2, reset_backup = NULL, reset_backup_expires_at = NULL WHERE id = $1`,
+    [userId, JSON.stringify(restored)]
+  );
+  return { success: true };
+}
+
+async function actionAdminDeleteUser(ctx) {
+  await requireAdmin(ctx);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const rows = await ctx.db(`DELETE FROM qz_users WHERE id = $1 RETURNING id`, [userId]);
+  if (!rows.length) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  return { success: true };
 }
 
 // ---------- întrebări (administrator) ----------
@@ -328,6 +769,18 @@ const ACTIONS = {
   signin: actionSignIn,
   signout: actionSignOut,
   changePassword: actionChangePassword,
+  userRegister: actionUserRegister,
+  userLogin: actionUserLogin,
+  userLogout: actionUserLogout,
+  userUpdateProfile: actionUserUpdateProfile,
+  saveUserState: actionSaveUserState,
+  userResetStats: actionUserResetStats,
+  userRestoreStats: actionUserRestoreStats,
+  adminAnalytics: actionAdminAnalytics,
+  adminResetUserPin: actionAdminResetUserPin,
+  adminResetUserStats: actionAdminResetUserStats,
+  adminRestoreUserStats: actionAdminRestoreUserStats,
+  adminDeleteUser: actionAdminDeleteUser,
   saveQuestion: actionSaveQuestion,
   deleteQuestions: actionDeleteQuestions,
   importData: actionImportData,
