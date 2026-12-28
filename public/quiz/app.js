@@ -1263,24 +1263,47 @@ function shuffleArray(list) {
             document.getElementById('like-count').textContent = q.likes || 0;
             document.getElementById('dislike-count').textContent = q.dislikes || 0;
         }
-        window.voteCurrentQuestion = async function(vote) {
+        const votingQuestions = new Set();
+
+        window.voteQuestion = async function(qId, vote) {
+            if (!qId || votingQuestions.has(qId)) return;
+            const bankQ = window.questionsBank.find(item => item.id === qId);
+            const quizQ = window.currentQuiz?.questions?.find(item => item.id === qId);
+            const q = bankQ || quizQ;
+            if (!q) return;
+
+            const votes = loadQVotes();
+            const prev = votes[qId] || 'NONE';
+            const next = prev === vote ? 'NONE' : vote;                // al doilea click pe același buton retrage votul
+
+            votingQuestions.add(qId);
+            try {
+                const res = await api('voteQuestion', { id: qId, vote: next, prev });
+                for (const target of [bankQ, quizQ]) {
+                    if (target) { target.likes = res.likes; target.dislikes = res.dislikes; }
+                }
+                if (next === 'NONE') delete votes[qId]; else votes[qId] = next;
+                try { localStorage.setItem(QVOTES_KEY, JSON.stringify(votes)); } catch (e) { /* ignorat */ }
+
+                // Sincronizează butoanele din quiz (dacă întrebarea curentă este aceasta)
+                const activeQ = window.currentQuiz?.questions?.[window.currentQuiz.currentIndex];
+                if (activeQ && activeQ.id === qId) updateVoteButtons(activeQ);
+
+                // Re-randează lista din „Bază Întrebări” dacă tab-ul este deschis
+                const bankTab = document.getElementById('tab-questions-bank');
+                if (bankTab && !bankTab.classList.contains('hidden')) renderQuestionsBank();
+            } catch (err) {
+                showToast(err.message || 'Votul nu a putut fi înregistrat.', 'error');
+            } finally {
+                votingQuestions.delete(qId);
+            }
+        };
+
+        window.voteCurrentQuestion = function(vote) {
             const quiz = window.currentQuiz;
             const q = quiz.questions[quiz.currentIndex];
             if (!q) return;
-            const votes = loadQVotes();
-            const prev = votes[q.id] || 'NONE';
-            const next = prev === vote ? 'NONE' : vote;                // al doilea click pe același buton retrage votul
-            try {
-                const res = await api('voteQuestion', { id: q.id, vote: next, prev });
-                for (const target of [q, window.questionsBank.find(item => item.id === q.id)]) {
-                    if (target) { target.likes = res.likes; target.dislikes = res.dislikes; }
-                }
-                if (next === 'NONE') delete votes[q.id]; else votes[q.id] = next;
-                try { localStorage.setItem(QVOTES_KEY, JSON.stringify(votes)); } catch (e) { /* ignorat */ }
-                updateVoteButtons(q);
-            } catch (err) {
-                showToast(err.message || 'Votul nu a putut fi înregistrat.', 'error');
-            }
+            return window.voteQuestion(q.id, vote);
         };
 
         // ---------- Ecran complet (doar quiz-ul) ----------
@@ -1585,9 +1608,14 @@ function shuffleArray(list) {
                 return;
             }
 
+            const myVotes = loadQVotes();
+
             container.innerHTML = shown.map(q => {
                 const correctCount = q.options.filter(o => o.correct).length;
                 const isSelected = window.selectedQuestionIds.has(q.id);
+                const myVote = myVotes[q.id];
+                const likes = q.likes || 0;
+                const dislikes = q.dislikes || 0;
 
                 return `
                     <div class="bg-slate-900 border ${isSelected ? 'border-amber-500' : 'border-slate-800'} rounded-2xl p-4 sm:p-5 space-y-4 hover:border-slate-700 transition-all shadow-md overflow-hidden">
@@ -1597,10 +1625,15 @@ function shuffleArray(list) {
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">${escapeHtml(getSubjectLabel(q.subject))}</span>
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Anul ${q.year || 1}</span>
                                 <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-300">Semestrul ${q.semester || 1}</span>
-                                ${(q.likes || q.dislikes) ? `<span class="text-xs text-slate-500" title="Voturile colegilor">👍 ${q.likes || 0} · 👎 ${q.dislikes || 0}</span>` : ''}
                                 ${correctCount > 1 ? '<span class="px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold"><i class="fa-solid fa-bolt mr-1"></i> Multi</span>' : ''}
                             </div>
-                            <div class="flex items-center space-x-1.5 w-full sm:w-auto justify-end flex-wrap gap-y-1">
+                            <div class="flex items-center gap-1.5 w-full sm:w-auto justify-end flex-wrap">
+                                <button type="button" onclick="voteQuestion('${q.id}', 'LIKE')" aria-pressed="${myVote === 'LIKE'}" class="px-2.5 py-1.5 text-xs rounded-lg border transition-colors flex items-center gap-1 ${myVote === 'LIKE' ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}" title="Îmi place întrebarea">
+                                    <i class="${myVote === 'LIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-up"></i> <span>${likes}</span>
+                                </button>
+                                <button type="button" onclick="voteQuestion('${q.id}', 'DISLIKE')" aria-pressed="${myVote === 'DISLIKE'}" class="px-2.5 py-1.5 text-xs rounded-lg border transition-colors flex items-center gap-1 ${myVote === 'DISLIKE' ? 'bg-red-500/20 border-red-500/50 text-red-300 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}" title="Nu mi se pare bună întrebarea">
+                                    <i class="${myVote === 'DISLIKE' ? 'fa-solid' : 'fa-regular'} fa-thumbs-down"></i> <span>${dislikes}</span>
+                                </button>
                                 <button onclick="proposeEditQuestionModal('${q.id}')" class="px-2.5 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition-colors flex items-center gap-1" title="Propune o modificare">
                                     <i class="fa-solid fa-lightbulb"></i> <span class="hidden sm:inline">Propune</span>
                                 </button>
