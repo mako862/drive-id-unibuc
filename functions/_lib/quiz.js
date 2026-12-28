@@ -1,4 +1,4 @@
-// Cod specific pentru quiz: schemă, validări și parola de administrator.
+// Cod specific pentru quiz: schemă, validări, parola de administrator și conturi de utilizatori.
 // Folosește fișierele comune util.js / auth.js / db.js din același proiect (le are deja site-ul Drive).
 import { HttpError, ID_RE } from './util.js';
 
@@ -38,6 +38,20 @@ export const QUIZ_SCHEMA = [
   // voturi pe întrebări (instalările existente primesc coloanele la prima cerere)
   `ALTER TABLE qz_questions ADD COLUMN IF NOT EXISTS likes INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE qz_questions ADD COLUMN IF NOT EXISTS dislikes INTEGER NOT NULL DEFAULT 0`,
+  // conturi simple de studenți (nume utilizator + serie + PIN 4 cifre + progres sincronizat + backup reset 24h)
+  `CREATE TABLE IF NOT EXISTS qz_users (
+  id                      TEXT PRIMARY KEY,
+  username                TEXT NOT NULL,
+  username_lower          TEXT NOT NULL UNIQUE,
+  series                  TEXT NOT NULL DEFAULT '',
+  pin_hash                TEXT NOT NULL,
+  data                    TEXT NOT NULL DEFAULT '{}',
+  reset_backup            TEXT,
+  reset_backup_expires_at BIGINT,
+  created_at              BIGINT NOT NULL,
+  last_active_at          BIGINT NOT NULL
+)`,
+  `CREATE INDEX IF NOT EXISTS qz_users_last_active_idx ON qz_users (last_active_at DESC)`,
 ];
 
 let schemaReady = false;
@@ -47,6 +61,7 @@ export async function ensureQuizSchema(db) {
     `SELECT (to_regclass('qz_questions') IS NOT NULL
          AND to_regclass('qz_proposals') IS NOT NULL
          AND to_regclass('qz_settings') IS NOT NULL
+         AND to_regclass('qz_users') IS NOT NULL
          AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'qz_questions' AND column_name = 'dislikes')) AS ok`
   );
   if (!row?.ok) for (const statement of QUIZ_SCHEMA) await db(statement);
@@ -74,8 +89,8 @@ export function randomHex(bytes = 16) {
   return [...crypto.getRandomValues(new Uint8Array(bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Parola nouă se păstrează în baza de date ca „sare:semnătură”, semnată cu SESSION_SECRET
-// (fără secretul din Cloudflare, o copie a bazei de date nu permite ghicirea parolei).
+// Parola / PIN-ul se păstrează în baza de date ca „sare:semnătură”, semnată cu SESSION_SECRET
+// (fără secretul din Cloudflare, o copie a bazei de date nu permite ghicirea parolei/PIN-ului).
 export async function makePasswordRecord(secret, password) {
   const salt = randomHex(16);
   return `${salt}:${await hmacHex(secret, `qzpw:${salt}:${password}`)}`;
@@ -92,6 +107,12 @@ export const COOKIE = 'quiz_session';
 export const SESSION_SECONDS = 7 * 24 * 3600;
 export const sessionCookie = token => `${COOKIE}=${token}; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_SECONDS}`;
 export const clearCookie = () => `${COOKIE}=; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+
+export const USER_COOKIE = 'quiz_user_session';
+export const USER_SESSION_SECONDS = 30 * 24 * 3600;
+export const BACKUP_TTL_MS = 24 * 60 * 60 * 1000;
+export const userSessionCookie = token => `${USER_COOKIE}=${token}; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=${USER_SESSION_SECONDS}`;
+export const clearUserCookie = () => `${USER_COOKIE}=; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 
 export function readCookie(request, name) {
   for (const part of (request.headers.get('Cookie') || '').split(';')) {
@@ -153,6 +174,116 @@ export function normalizeCategories(input) {
     });
     if (out.length >= 200) break;
   }
+  return out;
+}
+
+export function normalizeUsername(value) {
+  const name = clean(value, 40).replace(/\s+/g, ' ');
+  if (name.length < 2) throw new HttpError(400, 'Numele de utilizator trebuie să aibă cel puțin 2 caractere.');
+  return name;
+}
+
+export function normalizeSeries(value) {
+  const series = clean(value, 40).replace(/\s+/g, ' ');
+  if (!series) throw new HttpError(400, 'Selectează sau introdu seria din care faci parte.');
+  return series;
+}
+
+export function requirePin(value) {
+  const pin = String(value ?? '').trim();
+  if (!/^\d{4}$/.test(pin)) throw new HttpError(400, 'PIN-ul trebuie să conțină exact 4 cifre (0-9).');
+  return pin;
+}
+
+export function emptyUserData() {
+  return {
+    v: 2,
+    stats: { v: 1, sessions: [], questions: {}, subjects: {} },
+    progress: { v: 1, counts: {}, passes: {}, inflight: [] },
+    bookmarks: [],
+  };
+}
+
+export function normalizeUserData(raw) {
+  const out = emptyUserData();
+  if (!raw || typeof raw !== 'object') return out;
+
+  const st = raw.stats && typeof raw.stats === 'object' ? raw.stats : {};
+  if (Array.isArray(st.sessions)) {
+    out.stats.sessions = st.sessions.slice(-200).map(x => ({
+      t: Math.max(0, Math.floor(Number(x?.t)) || 0),
+      total: clampInt(x?.total, 0, 5000, 0),
+      correct: clampInt(x?.correct, 0, 5000, 0),
+      label: clean(x?.label, 120),
+      mode: x?.mode === 'exam' ? 'exam' : 'practice',
+      durationSec: x?.durationSec ? clampInt(x.durationSec, 0, 86400, 0) : undefined,
+    })).filter(x => x.t > 0 && x.total > 0);
+  }
+  if (st.questions && typeof st.questions === 'object') {
+    let n = 0;
+    for (const [qId, e] of Object.entries(st.questions)) {
+      if (n >= 8000 || typeof qId !== 'string' || !qId || qId.length > 80 || !e || typeof e !== 'object') continue;
+      const item = {
+        s: clampInt(e.s, 0, 100000, 0),
+        w: clampInt(e.w, 0, 100000, 0),
+        t: Math.max(0, Math.floor(Number(e.t)) || 0),
+        box: clampInt(e.box, 0, 5, 0),
+        due: Math.max(0, Math.floor(Number(e.due)) || 0),
+        streak: clampInt(e.streak, 0, 10000, 0),
+        lastWrong: !!e.lastWrong,
+      };
+      if (item.s > 0) { out.stats.questions[qId] = item; n++; }
+    }
+  }
+  if (st.subjects && typeof st.subjects === 'object') {
+    let n = 0;
+    for (const [code, sub] of Object.entries(st.subjects)) {
+      const k = normalizeSubject(code);
+      if (n >= 300 || !k || !sub || typeof sub !== 'object') continue;
+      const sCount = clampInt(sub.s, 0, 1000000, 0);
+      const cCount = Math.min(sCount, clampInt(sub.c, 0, 1000000, 0));
+      if (sCount > 0) { out.stats.subjects[k] = { s: sCount, c: cCount }; n++; }
+    }
+  }
+
+  const pr = raw.progress && typeof raw.progress === 'object' ? raw.progress : {};
+  if (pr.counts && typeof pr.counts === 'object') {
+    let n = 0;
+    for (const [qId, c] of Object.entries(pr.counts)) {
+      if (n >= 8000 || typeof qId !== 'string' || !qId || qId.length > 80) continue;
+      const val = clampInt(c, 0, 100000, 0);
+      if (val > 0) { out.progress.counts[qId] = val; n++; }
+    }
+  }
+  if (pr.passes && typeof pr.passes === 'object') {
+    let n = 0;
+    for (const [code, p] of Object.entries(pr.passes)) {
+      const k = normalizeSubject(code);
+      if (n >= 300 || !k) continue;
+      const val = clampInt(p, 0, 10000, 0);
+      if (val > 0) { out.progress.passes[k] = val; n++; }
+    }
+  }
+  if (Array.isArray(pr.inflight)) {
+    const seen = new Set();
+    for (const id of pr.inflight.slice(-3000)) {
+      if (typeof id === 'string' && id && id.length <= 80 && !seen.has(id)) {
+        seen.add(id);
+        out.progress.inflight.push(id);
+      }
+    }
+  }
+
+  if (Array.isArray(raw.bookmarks)) {
+    const seen = new Set();
+    for (const id of raw.bookmarks.slice(0, 5000)) {
+      if (typeof id === 'string' && id && id.length <= 80 && !seen.has(id)) {
+        seen.add(id);
+        out.bookmarks.push(id);
+      }
+    }
+  }
+
   return out;
 }
 
