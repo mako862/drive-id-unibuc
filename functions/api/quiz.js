@@ -199,7 +199,7 @@ async function actionUserLogout() {
 
 async function actionUserUpdateProfile(ctx) {
   const row = await requireUser(ctx);
-  const series = ctx.body.series !== undefined ? normalizeSeries(ctx.body.series) : row.series;
+  const series = (ctx.body.series !== undefined && ctx.body.series !== row.series) ? normalizeSeries(ctx.body.series) : row.series;
   let pinHash = row.pin_hash;
   let pinChanged = false;
 
@@ -383,7 +383,7 @@ async function actionAdminAnalytics(ctx) {
 
   const seriesMap = new Map();
   const ensureSeries = name => {
-    const key = name || 'Nespecificată';
+    const key = name || 'Fără serie';
     if (!seriesMap.has(key)) seriesMap.set(key, { series: key, users: 0, active7d: 0, answers: 0, correct: 0, sessions: 0 });
     return seriesMap.get(key);
   };
@@ -475,7 +475,7 @@ async function actionAdminAnalytics(ctx) {
 
   const bySeries = [...seriesMap.values()]
     .map(s => ({ ...s, accuracy: s.answers ? Math.round((s.correct / s.answers) * 100) : null }))
-    .sort((a, b) => b.users - a.users || a.series.localeCompare(b.series, 'ro'));
+    .sort((a, b) => b.users - a.users || a.series.localeCompare(b.series, 'ro', { numeric: true }));
 
   return {
     overview: {
