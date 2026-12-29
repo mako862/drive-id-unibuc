@@ -183,10 +183,19 @@ export function normalizeUsername(value) {
   return name;
 }
 
+export const VALID_SERIES = [
+  'Seria 101', 'Seria 102', 'Seria 103', 'Seria 104',
+  'Seria 105', 'Seria 106', 'Seria 107', 'Seria 108',
+  'Seria 109', 'Seria 110', 'Seria 111', 'Seria 112',
+  'Fără serie',
+];
+
 export function normalizeSeries(value) {
-  const series = clean(value, 40).replace(/\s+/g, ' ');
-  if (!series) throw new HttpError(400, 'Selectează sau introdu seria din care faci parte.');
-  return series;
+  const raw = clean(value, 40).replace(/\s+/g, ' ');
+  if (!raw || /^(fara|fără)\s*serie$/i.test(raw)) return 'Fără serie';
+  const m = raw.match(/^(?:seria\s*)?(10[1-9]|11[0-2])$/i);
+  if (m) return `Seria ${m[1]}`;
+  throw new HttpError(400, 'Selectează o serie validă (Seria 101–112 sau Fără serie).');
 }
 
 export function requirePin(value) {
