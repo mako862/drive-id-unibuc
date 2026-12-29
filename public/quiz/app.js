@@ -420,16 +420,6 @@ window.switchUserAuthTab = function (tab) {
         : 'py-2 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition-all';
 };
 
-window.toggleCustomSeriesInput = function (prefix) {
-    const sel = document.getElementById(`${prefix}-series-select`);
-    const inp = document.getElementById(`${prefix}-series-custom`);
-    if (!sel || !inp) return;
-    const isOther = sel.value === '__OTHER__';
-    inp.classList.toggle('hidden', !isOther);
-    inp.required = isOther;
-    if (isOther) setTimeout(() => inp.focus(), 30);
-};
-
 window.submitUserLogin = async function (event) {
     event.preventDefault();
     const username = document.getElementById('ulogin-username').value.trim();
@@ -456,13 +446,12 @@ window.submitUserLogin = async function (event) {
 window.submitUserRegister = async function (event) {
     event.preventDefault();
     const username = document.getElementById('ureg-username').value.trim();
-    const selVal = document.getElementById('ureg-series-select').value;
-    const series = selVal === '__OTHER__' ? document.getElementById('ureg-series-custom').value.trim() : selVal;
+    const series = document.getElementById('ureg-series-select').value;
     const pin = document.getElementById('ureg-pin').value.trim();
     const pin2 = document.getElementById('ureg-pin2').value.trim();
 
     if (username.length < 2) return showToast('Numele trebuie să aibă cel puțin 2 caractere.', 'error');
-    if (!series) return showToast('Selectează sau scrie seria din care faci parte.', 'error');
+    if (!series) return showToast('Selectează seria din care faci parte (sau „Fără serie”).', 'error');
     if (!/^\d{4}$/.test(pin)) return showToast('PIN-ul trebuie să conțină exact 4 cifre (0-9).', 'error');
     if (pin !== pin2) return showToast('PIN-urile introduse nu coincid.', 'error');
 
@@ -505,7 +494,17 @@ window.openUserAccountModal = function () {
     if (!window.currentUser) return openUserAuthModal('login');
     document.getElementById('uacc-username').textContent = window.currentUser.username;
     document.getElementById('uacc-series-badge').textContent = window.currentUser.series;
-    document.getElementById('uacc-series-input').value = window.currentUser.series;
+    const sel = document.getElementById('uacc-series-select');
+    const curSeries = window.currentUser.series || 'Fără serie';
+    sel.querySelectorAll('option[data-legacy="1"]').forEach(o => o.remove());
+    if (![...sel.options].some(o => o.value === curSeries)) {
+        const opt = document.createElement('option');
+        opt.value = curSeries;
+        opt.textContent = `${curSeries} (serie veche)`;
+        opt.dataset.legacy = '1';
+        sel.appendChild(opt);
+    }
+    sel.value = curSeries;
     document.getElementById('uacc-pin-current').value = '';
     document.getElementById('uacc-pin-new').value = '';
     document.getElementById('user-account-modal').classList.remove('hidden');
@@ -517,10 +516,10 @@ window.closeUserAccountModal = function () {
 
 window.submitUserProfileUpdate = async function (event) {
     event.preventDefault();
-    const series = document.getElementById('uacc-series-input').value.trim();
+    const series = document.getElementById('uacc-series-select').value;
     const currentPin = document.getElementById('uacc-pin-current').value.trim();
     const newPin = document.getElementById('uacc-pin-new').value.trim();
-    if (!series) return showToast('Seria nu poate fi goală.', 'error');
+    if (!series) return showToast('Selectează o serie validă.', 'error');
     if (newPin && (!/^\d{4}$/.test(newPin) || !/^\d{4}$/.test(currentPin))) {
         return showToast('Pentru schimbarea PIN-ului, completează atât PIN-ul actual cât și PIN-ul nou (câte 4 cifre).', 'error');
     }
@@ -673,7 +672,8 @@ window.saveCfgPrefs = function () {
             count: document.getElementById('cfg-count')?.value || 'ALL',
             shuffleQuestions: document.getElementById('cfg-shuffle-questions')?.checked ?? true,
             shuffleOptions: document.getElementById('cfg-shuffle-options')?.checked ?? true,
-            hideMulti: document.getElementById('cfg-hide-multi')?.checked ?? false,
+            hideMulti: document.getElementById('cfg-hide-multi')?.checked ?? true,
+            hideMultiV2: true,
             mode: window.quizMode,
             examTime: document.getElementById('cfg-exam-time')?.value || 'per_90',
         }));
@@ -707,7 +707,7 @@ function applySavedCfgPrefs() {
     const so = document.getElementById('cfg-shuffle-options');
     if (so && typeof p.shuffleOptions === 'boolean') so.checked = p.shuffleOptions;
     const hm = document.getElementById('cfg-hide-multi');
-    if (hm && typeof p.hideMulti === 'boolean') hm.checked = p.hideMulti;
+    if (hm) hm.checked = (p.hideMultiV2 && typeof p.hideMulti === 'boolean') ? p.hideMulti : true;
     const et = document.getElementById('cfg-exam-time');
     if (et && p.examTime && [...et.options].some(o => o.value === p.examTime)) et.value = p.examTime;
     setQuizMode(p.mode === 'exam' ? 'exam' : 'practice');
@@ -1140,7 +1140,7 @@ window.repeatMissed = function () {
     shuffleArray(list);
     beginQuizWith(list, {
         shuffleOptions: quiz.cfg?.shuffleOptions ?? true,
-        hideMulti: quiz.cfg?.hideMulti ?? false,
+        hideMulti: quiz.cfg?.hideMulti ?? true,
         mode: 'practice',
         label: 'Repetare greșite',
         noCycle: true
@@ -1152,7 +1152,7 @@ window.practiceWrong = function (subject) {
     const list = window.questions.filter(q => (!subject || q.subject === subject) && isTroublesome(s.questions[q.id]));
     if (!list.length) return showToast('Nu ai întrebări greșite de repetat.', 'info');
     list.sort((a, b) => ((s.questions[b.id]?.w || 0) - (s.questions[a.id]?.w || 0)) || (Math.random() - 0.5));
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
         hideMulti,
@@ -1172,7 +1172,7 @@ window.practiceSRSDue = function (subject) {
         const eb = s.questions[b.id] || {};
         return (ea.box || 0) - (eb.box || 0) || (ea.due || 0) - (eb.due || 0);
     });
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
         hideMulti,
@@ -1187,7 +1187,7 @@ window.practiceBookmarked = function () {
     const list = window.questions.filter(q => bms.has(q.id));
     if (!list.length) return showToast('Nu ai întrebări marcate încă.', 'info');
     shuffleArray(list);
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
         hideMulti,
@@ -1203,7 +1203,7 @@ window.practiceFilteredBank = function () {
     const copy = [...list];
     shuffleArray(copy);
     const search = document.getElementById('bank-search')?.value.trim();
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? false;
+    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(copy, {
         shuffleOptions: true,
         hideMulti,
@@ -1583,32 +1583,44 @@ window.confirmExitQuiz = function () {
 
 // Scurtături tastatură
 document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+
     const activeTag = document.activeElement?.tagName;
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
-    if (document.getElementById('tab-quiz-active').classList.contains('hidden')) return;
-    if (!document.getElementById('question-modal').classList.contains('hidden')) return;
-    if (!document.getElementById('auth-prompt-modal').classList.contains('hidden')) return;
-    if (!document.getElementById('user-auth-modal').classList.contains('hidden')) return;
-    if (!document.getElementById('user-account-modal').classList.contains('hidden')) return;
+
+    const quizTab = document.getElementById('tab-quiz-active');
+    if (!quizTab || quizTab.classList.contains('hidden')) return;
+
+    const modalIds = [
+        'question-modal', 'auth-prompt-modal', 'user-auth-modal',
+        'user-account-modal', 'settings-modal', 'reset-stats-modal',
+        'admin-reset-pin-modal', 'admin-reset-stats-modal'
+    ];
+    if (modalIds.some(id => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains('hidden');
+    })) return;
 
     const q = quiz.questions[quiz.currentIndex];
     if (!q) return;
-    const key = e.key.toLowerCase();
 
-    if (key >= '1' && key <= '6') {
+    const key = e.key.toLowerCase();
+    const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
+
+    if (key.length === 1 && key >= '1' && key <= '6') {
         const idx = parseInt(key, 10) - 1;
         if (idx < q.preparedOptions.length) toggleOption(idx);
-    } else if (key >= 'a' && key <= 'f') {
+    } else if (key.length === 1 && key >= 'a' && key <= 'f') {
         const idx = key.charCodeAt(0) - 97;
         if (idx < q.preparedOptions.length) toggleOption(idx);
     } else if (quiz.mode === 'exam') {
         if (e.key === 'ArrowLeft') { e.preventDefault(); prevExamQuestion(); }
-        else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.preventDefault(); nextExamQuestion(); }
+        else if (e.key === 'ArrowRight' || isEnter) { e.preventDefault(); nextExamQuestion(); }
     } else {
         if (key === 'n' && !quiz.answered) {
             e.preventDefault();
             skipAsDontKnow();
-        } else if (e.key === 'Enter') {
+        } else if (isEnter) {
             e.preventDefault();
             if (!quiz.answered) submitCurrentAnswer();
             else nextQuestion();
