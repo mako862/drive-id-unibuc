@@ -143,7 +143,6 @@ export function normalizeQuestion(raw) {
     .filter(o => o.text);
   if (options.length < 2) throw new HttpError(400, 'Introduceți cel puțin 2 variante de răspuns.');
   if (options.length > 6) throw new HttpError(400, 'Maximum 6 variante de răspuns.');
-  if (!options.some(o => o.correct)) throw new HttpError(400, 'Bifați cel puțin o variantă corectă.');
   return {
     subject: normalizeSubject(raw.subject) || 'GENERAL',
     year: clampInt(raw.year, 1, 6, 1),
@@ -210,6 +209,7 @@ export function emptyUserData() {
     stats: { v: 1, sessions: [], questions: {}, subjects: {} },
     progress: { v: 1, counts: {}, passes: {}, inflight: [] },
     bookmarks: [],
+    dontKnow: [],
   };
 }
 
@@ -289,6 +289,16 @@ export function normalizeUserData(raw) {
       if (typeof id === 'string' && id && id.length <= 80 && !seen.has(id)) {
         seen.add(id);
         out.bookmarks.push(id);
+      }
+    }
+  }
+
+  if (Array.isArray(raw.dontKnow)) {
+    const seen = new Set();
+    for (const id of raw.dontKnow.slice(0, 5000)) {
+      if (typeof id === 'string' && id && id.length <= 80 && !seen.has(id)) {
+        seen.add(id);
+        out.dontKnow.push(id);
       }
     }
   }
