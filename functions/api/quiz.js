@@ -288,6 +288,193 @@ async function actionUserRestoreStats(ctx) {
   return { success: true, user: formatClientUser(updated, now) };
 }
 
+// ---------- statistici comparative anonime (doar utilizatori conectați) ----------
+
+function anonAccountTag(id, used) {
+  let h = 2166136261;
+  const s = String(id || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let code = 1000 + ((h >>> 0) % 9000);
+  while (used.has(code)) code = 1000 + ((code - 999) % 9000);
+  used.add(code);
+  return `Cont #${code}`;
+}
+
+async function actionUserBenchmarks(ctx) {
+  const me = await requireUser(ctx);
+  const mySeries = me.series || 'Fără serie';
+
+  // Nu selectăm username — doar id, serie și statistici agregate
+  const [userRows, sRows] = await Promise.all([
+    ctx.db(`SELECT id, series, data FROM qz_users ORDER BY created_at ASC, id ASC`),
+    ctx.db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
+  ]);
+
+  const catalog = normalizeCategories(safeParse(sRows[0]?.value));
+  const subjectLabels = Object.fromEntries(catalog.map(c => [c.code, c.label]));
+
+  const usedCodes = new Set();
+  const seriesMap = new Map();
+  const ensureSeries = name => {
+    const key = name || 'Fără serie';
+    if (!seriesMap.has(key)) {
+      seriesMap.set(key, { series: key, users: 0, activeUsers: 0, answers: 0, correct: 0 });
+    }
+    return seriesMap.get(key);
+  };
+
+  const subjMap = new Map();
+  const ensureSubj = code => {
+    const k = normalizeSubject(code) || 'GENERAL';
+    if (!subjMap.has(k)) {
+      subjMap.set(k, {
+        code: k,
+        label: subjectLabels[k] || k,
+        myAnswers: 0, myCorrect: 0,
+        seriesAnswers: 0, seriesCorrect: 0,
+        allAnswers: 0, allCorrect: 0,
+      });
+    }
+    return subjMap.get(k);
+  };
+
+  let totalAnswers = 0;
+  let totalCorrect = 0;
+  let activeUsers = 0;
+  const entries = [];
+  let myEntry = null;
+
+  for (const u of userRows) {
+    const isMe = u.id === me.id;
+    const uSeries = u.series || 'Fără serie';
+    const anonTag = anonAccountTag(u.id, usedCodes);
+    const parsed = normalizeUserData(safeParse(u.data));
+    const subjectsObj = parsed.stats.subjects || {};
+
+    let uAnswers = 0;
+    let uCorrect = 0;
+
+    for (const [code, st] of Object.entries(subjectsObj)) {
+      const sCount = Number(st.s) || 0;
+      const cCount = Number(st.c) || 0;
+      if (sCount <= 0) continue;
+      uAnswers += sCount;
+      uCorrect += cCount;
+
+      const sub = ensureSubj(code);
+      sub.allAnswers += sCount;
+      sub.allCorrect += cCount;
+      if (uSeries === mySeries) {
+        sub.seriesAnswers += sCount;
+        sub.seriesCorrect += cCount;
+      }
+      if (isMe) {
+        sub.myAnswers += sCount;
+        sub.myCorrect += cCount;
+      }
+    }
+
+    const ser = ensureSeries(uSeries);
+    ser.users++;
+    if (uAnswers > 0) {
+      activeUsers++;
+      ser.activeUsers++;
+      ser.answers += uAnswers;
+      ser.correct += uCorrect;
+      totalAnswers += uAnswers;
+      totalCorrect += uCorrect;
+    }
+
+    const entry = {
+      anonTag,
+      series: uSeries,
+      answers: uAnswers,
+      correct: uCorrect,
+      accuracy: uAnswers ? Math.round((uCorrect / uAnswers) * 100) : null,
+      isMe,
+    };
+    if (isMe) myEntry = entry;
+    if (uAnswers > 0) entries.push(entry);
+  }
+
+  // Ordonare: cele mai multe grile corecte, apoi acuratețe, apoi total grile
+  const sortEntries = (a, b) =>
+    b.correct - a.correct || (b.accuracy || 0) - (a.accuracy || 0) || b.answers - a.answers;
+
+  const rankedAll = [...entries].sort(sortEntries).map((e, i) => ({ ...e, rank: i + 1 }));
+  const rankedSeries = rankedAll
+    .filter(e => e.series === mySeries)
+    .map((e, i) => ({ ...e, rank: i + 1 }));
+
+  const takeTopWithMe = list => {
+    const top = list.slice(0, 15);
+    const meRow = list.find(e => e.isMe);
+    if (meRow && !top.some(e => e.isMe)) top.push(meRow);
+    return top;
+  };
+
+  const meAll = rankedAll.find(e => e.isMe) || null;
+  const meSer = rankedSeries.find(e => e.isMe) || null;
+  const mySerObj = ensureSeries(mySeries);
+
+  const bySeries = [...seriesMap.values()]
+    .map(s => ({
+      series: s.series,
+      users: s.users,
+      activeUsers: s.activeUsers,
+      answers: s.answers,
+      avgAnswers: s.activeUsers ? Math.round(s.answers / s.activeUsers) : 0,
+      accuracy: s.answers ? Math.round((s.correct / s.answers) * 100) : null,
+      isMine: s.series === mySeries,
+    }))
+    .sort((a, b) => b.answers - a.answers || b.users - a.users);
+
+  const bySubject = [...subjMap.values()]
+    .filter(s => s.allAnswers > 0)
+    .map(s => ({
+      code: s.code,
+      label: s.label,
+      myAnswers: s.myAnswers,
+      myAccuracy: s.myAnswers ? Math.round((s.myCorrect / s.myAnswers) * 100) : null,
+      seriesAnswers: s.seriesAnswers,
+      seriesAccuracy: s.seriesAnswers ? Math.round((s.seriesCorrect / s.seriesAnswers) * 100) : null,
+      allAnswers: s.allAnswers,
+      allAccuracy: s.allAnswers ? Math.round((s.allCorrect / s.allAnswers) * 100) : null,
+    }))
+    .sort((a, b) => b.myAnswers - a.myAnswers || b.allAnswers - a.allAnswers);
+
+  return {
+    me: {
+      anonTag: myEntry?.anonTag || 'Cont #0000',
+      series: mySeries,
+      answers: myEntry?.answers || 0,
+      correct: myEntry?.correct || 0,
+      accuracy: myEntry?.accuracy ?? null,
+      rankInSeries: meSer?.rank || null,
+      seriesActiveCount: rankedSeries.length,
+      rankOverall: meAll?.rank || null,
+      overallActiveCount: rankedAll.length,
+    },
+    overall: {
+      totalUsers: userRows.length,
+      activeUsers,
+      totalAnswers,
+      accuracy: totalAnswers ? Math.round((totalCorrect / totalAnswers) * 100) : null,
+      mySeriesUsers: mySerObj.users,
+      mySeriesActiveUsers: mySerObj.activeUsers,
+      mySeriesAnswers: mySerObj.answers,
+      mySeriesAccuracy: mySerObj.answers ? Math.round((mySerObj.correct / mySerObj.answers) * 100) : null,
+    },
+    bySeries,
+    bySubject,
+    leaderboardSeries: takeTopWithMe(rankedSeries),
+    leaderboardAll: takeTopWithMe(rankedAll),
+  };
+}
+
 // ---------- încărcarea datelor (o singură cerere) ----------
 
 async function actionBootstrap(ctx) {
@@ -780,6 +967,7 @@ const ACTIONS = {
   saveUserState: actionSaveUserState,
   userResetStats: actionUserResetStats,
   userRestoreStats: actionUserRestoreStats,
+  userBenchmarks: actionUserBenchmarks,
   adminAnalytics: actionAdminAnalytics,
   adminResetUserPin: actionAdminResetUserPin,
   adminResetUserStats: actionAdminResetUserStats,
