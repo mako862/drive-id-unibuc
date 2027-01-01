@@ -798,6 +798,7 @@
                 </div>
 
                 <div id="stats-content" class="space-y-6"></div>
+                <div id="stats-benchmarks" class="space-y-4"></div>
             </div>
         </section>
 
@@ -860,7 +861,12 @@
 
             <!-- Register Form -->
             <form id="user-register-form" onsubmit="submitUserRegister(event)" class="hidden space-y-4">
-                <p class="text-xs text-slate-400">Alege orice nume/poreclă, seria ta și un PIN simplu din 4 cifre.</p>
+                <div class="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-xs text-emerald-200 space-y-1">
+                    <div class="font-bold text-emerald-300 flex items-center gap-1.5">
+                        <i class="fa-solid fa-shield-halved"></i> Fără email, fără număr de telefon · 10 secunde
+                    </div>
+                    <p class="text-[11px] text-slate-300 leading-relaxed">Alege orice poreclă, seria ta și un PIN de 4 cifre. În clasamentele și statisticile comparative apare doar un cod anonim (ex. <span class="font-mono text-amber-300">Cont #4821</span>), niciodată numele ales.</p>
+                </div>
                 <div class="space-y-1.5">
                     <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Nume utilizator *</label>
                     <input type="text" id="ureg-username" maxlength="40" minlength="2" placeholder="Orice nume sau poreclă" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:ring-2 focus:ring-amber-500 outline-none text-sm" required>
@@ -902,6 +908,48 @@
                     Creează cont și sincronizează
                 </button>
             </form>
+        </div>
+    </div>
+
+    <!-- ================= MODAL: GUEST SAVE PROGRESS PROMPT ================= -->
+    <div id="guest-save-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[65] flex items-center justify-center p-4 hidden overflow-y-auto">
+        <div class="bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4 my-8">
+            <div class="flex justify-between items-start gap-3">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                        <i class="fa-solid fa-cloud-arrow-up text-lg"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-bold text-white">Salvează-ți progresul!</h3>
+                        <p class="text-[11px] text-emerald-400 font-semibold">Fără email · Fără telefon · 10 secunde</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeGuestSaveModal()" aria-label="Închide" class="text-slate-400 hover:text-white p-1.5">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <p id="guest-save-summary" class="text-xs text-slate-300 leading-relaxed"></p>
+
+            <ul class="space-y-2 text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-xl p-3.5">
+                <li class="flex items-start gap-2"><i class="fa-solid fa-check text-emerald-400 mt-0.5"></i> <span>Progresul de până acum se <strong>importă automat</strong> în cont — nu pierzi nimic.</span></li>
+                <li class="flex items-start gap-2"><i class="fa-solid fa-chart-line text-amber-400 mt-0.5"></i> <span>Deblochezi <strong>comparația anonimă cu seria ta și toate seriile</strong> (apare doar un cod de genul <span class="font-mono text-amber-300">Cont #4821</span>).</span></li>
+                <li class="flex items-start gap-2"><i class="fa-solid fa-mobile-screen text-sky-400 mt-0.5"></i> <span>Ai grilele greșite și marcajele sincronizate pe telefon și laptop.</span></li>
+            </ul>
+
+            <div class="space-y-2 pt-1">
+                <button type="button" onclick="guestSaveGoAuth('register')" class="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-sm transition-all">
+                    <i class="fa-solid fa-user-plus mr-1.5"></i> Creează cont rapid (poreclă + PIN)
+                </button>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" onclick="guestSaveGoAuth('login')" class="py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl text-xs border border-slate-700 transition-all">
+                        Am deja cont
+                    </button>
+                    <button type="button" onclick="closeGuestSaveModal()" class="py-2.5 bg-slate-950 hover:bg-slate-800 text-slate-400 font-semibold rounded-xl text-xs border border-slate-800 transition-all">
+                        Continuă fără cont
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 
