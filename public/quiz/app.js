@@ -3784,20 +3784,49 @@ window.cycleQuizTextSize = function () {
     applyQuizTextSize(next.id);
 };
 
-// ---------- pop-up creare cont la finalul sesiunii ----------
+// ---------- pop-up creare cont la finalul sesiunii (max 1 / 24h, stop definitiv după a 3-a zi) ----------
+const GUEST_PROMPT_KEY = 'quiz_guest_prompt_v1';
+const GUEST_PROMPT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const GUEST_PROMPT_MAX_SHOWS = 3;
+
+function loadGuestPromptState() {
+    try {
+        const obj = JSON.parse(localStorage.getItem(GUEST_PROMPT_KEY) || '{}');
+        return {
+            count: Number(obj.count) || 0,
+            lastShownAt: Number(obj.lastShownAt) || 0,
+            neverAgain: !!obj.neverAgain,
+        };
+    } catch {
+        return { count: 0, lastShownAt: 0, neverAgain: false };
+    }
+}
+
+function saveGuestPromptState(state) {
+    try { localStorage.setItem(GUEST_PROMPT_KEY, JSON.stringify(state)); } catch { }
+}
+
 window.maybeShowGuestSaveModal = function (quiz) {
     if (window.currentUser) return;
     const sessionTotal = quiz?.questions?.length || 0;
     if (sessionTotal < 3) return; // nu întrerupe teste abandonate după 1-2 întrebări
 
+    const st = loadGuestPromptState();
+    const now = Date.now();
+    if (st.neverAgain || st.count >= GUEST_PROMPT_MAX_SHOWS) return;
+    if (st.lastShownAt && (now - st.lastShownAt) < GUEST_PROMPT_INTERVAL_MS) return;
+
+    const nextCount = st.count + 1;
+    const isFinalPrompt = nextCount >= GUEST_PROMPT_MAX_SHOWS;
+
     let localTotal = sessionTotal;
     let localWrong = 0;
     try {
         if (typeof loadStats === 'function') {
-            const st = loadStats();
-            const sum = Object.values(st?.subjects || {}).reduce((a, b) => a + (Number(b?.s) || 0), 0);
+            const stats = loadStats();
+            const sum = Object.values(stats?.subjects || {}).reduce((a, b) => a + (Number(b?.s) || 0), 0);
             if (sum > localTotal) localTotal = sum;
-            localWrong = Object.values(st?.questions || {}).filter(e => (Number(e?.w) || 0) > 0).length;
+            localWrong = Object.values(stats?.questions || {}).filter(e => (Number(e?.w) || 0) > 0).length;
         }
     } catch { }
 
@@ -3807,10 +3836,19 @@ window.maybeShowGuestSaveModal = function (quiz) {
         summaryEl.innerHTML = `Ai strâns deja <strong class="text-white">${localTotal} grile rezolvate</strong> pe acest dispozitiv${wrongPart}. Fără cont, progresul se pierde dacă schimbi telefonul sau cureți datele browserului.`;
     }
 
+    const skipNote = document.getElementById('guest-save-skip-note');
+    if (skipNote) skipNote.classList.toggle('hidden', !isFinalPrompt);
+
     setTimeout(() => {
         if (window.currentUser) return;
         const modal = document.getElementById('guest-save-modal');
-        if (modal) modal.classList.remove('hidden');
+        if (!modal) return;
+        modal.classList.remove('hidden');
+        saveGuestPromptState({
+            count: nextCount,
+            lastShownAt: Date.now(),
+            neverAgain: isFinalPrompt,
+        });
     }, 450);
 };
 
@@ -4132,9 +4170,9 @@ window.updateRememberHint = function (mode) {
     const hint = document.getElementById(isReg ? 'ureg-remember-hint' : 'ulogin-remember-hint');
     if (!cb || !hint) return;
     if (cb.checked) {
-        hint.innerHTML = '<i class="fa-solid fa-check-circle text-emerald-400 mr-1"></i> Datele se salvează aici și vei fi deconectat automat doar după <strong>30 de zile</strong> de inactivitate (termenul se resetează la fiecare accesare).';
+        hint.innerHTML = '<i class="fa-solid fa-check-circle text-emerald-400 mr-1"></i> Datele de conectare se salvează aici și vei fi deconectat automat doar după <strong>30 de zile</strong> de inactivitate (termenul se resetează la fiecare accesare).';
     } else {
-        hint.innerHTML = '<i class="fa-regular fa-clock text-amber-400 mr-1"></i> Vei fi deconectat automat după <strong>12 ore</strong> de inactivitate (datele nu rămân salvate pe acest dispozitiv).';
+        hint.innerHTML = '<i class="fa-regular fa-clock text-amber-400 mr-1"></i> Vei fi deconectat automat după <strong>12 ore</strong> de inactivitate (datele de conectare nu rămân salvate pe acest dispozitiv).';
     }
 };
 
