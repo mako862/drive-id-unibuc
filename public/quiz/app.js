@@ -25,6 +25,7 @@ function defaultUserData() {
         stats: { v: 1, sessions: [], questions: {}, subjects: {} },
         progress: { v: 1, counts: {}, passes: {}, inflight: [] },
         bookmarks: [],
+        dontKnow: [],
     };
 }
 
@@ -394,7 +395,8 @@ window.openUserAuthModal = function (tab = 'login') {
     switchUserAuthTab(tab);
     const localStats = readLocalStats();
     const localBookmarks = readLocalBookmarks();
-    const hasLocal = Object.keys(localStats.questions || {}).length > 0 || (localStats.sessions || []).length > 0 || localBookmarks.size > 0;
+    const localDontKnow = readLocalDontKnow();
+    const hasLocal = Object.keys(localStats.questions || {}).length > 0 || (localStats.sessions || []).length > 0 || localBookmarks.size > 0 || localDontKnow.size > 0;
     const wrap = document.getElementById('ureg-import-local-wrap');
     if (wrap) wrap.classList.toggle('hidden', !hasLocal);
     document.getElementById('user-auth-modal').classList.remove('hidden');
@@ -463,6 +465,7 @@ window.submitUserRegister = async function (event) {
             stats: readLocalStats(),
             progress: readLocalProgress(),
             bookmarks: [...readLocalBookmarks()],
+            dontKnow: [...readLocalDontKnow()],
         };
     }
 
@@ -475,6 +478,7 @@ window.submitUserRegister = async function (event) {
                 localStorage.removeItem(STATS_KEY);
                 localStorage.removeItem(PROGRESS_KEY);
                 localStorage.removeItem(BOOKMARKS_KEY);
+                localStorage.removeItem(DONT_KNOW_KEY);
             } catch { }
         }
         applyServerUser(res.user);
@@ -662,7 +666,15 @@ const CFG_PREFS_KEY = 'quiz_cfg_prefs_v1';
 let cfgSelectedSubjects = null; // Set de coduri; null = toate
 
 function loadCfgPrefs() {
-    try { return JSON.parse(localStorage.getItem(CFG_PREFS_KEY)) || {}; } catch { return {}; }
+    try {
+        const p = JSON.parse(localStorage.getItem(CFG_PREFS_KEY)) || {};
+        if ('hideMulti' in p || 'hideMultiV2' in p) {
+            delete p.hideMulti;
+            delete p.hideMultiV2;
+            try { localStorage.setItem(CFG_PREFS_KEY, JSON.stringify(p)); } catch { }
+        }
+        return p;
+    } catch { return {}; }
 }
 
 window.saveCfgPrefs = function () {
@@ -672,10 +684,8 @@ window.saveCfgPrefs = function () {
             count: document.getElementById('cfg-count')?.value || 'ALL',
             shuffleQuestions: document.getElementById('cfg-shuffle-questions')?.checked ?? true,
             shuffleOptions: document.getElementById('cfg-shuffle-options')?.checked ?? true,
-            hideMulti: document.getElementById('cfg-hide-multi')?.checked ?? true,
-            hideMultiV2: true,
             mode: window.quizMode,
-            examTime: document.getElementById('cfg-exam-time')?.value || 'per_90',
+            examTime: document.getElementById('cfg-exam-time')?.value || 'per_60',
         }));
     } catch { }
 };
@@ -694,6 +704,7 @@ window.setQuizMode = function (mode) {
     document.getElementById('cfg-exam-options')?.classList.toggle('hidden', !isExam);
     const lbl = document.getElementById('btn-start-quiz-label');
     if (lbl) lbl.textContent = isExam ? 'Începe Simularea de Examen' : 'Începe Sesiunea de Exersare';
+    updateExamTimePreview();
     saveCfgPrefs();
 };
 
@@ -706,10 +717,11 @@ function applySavedCfgPrefs() {
     if (sq && typeof p.shuffleQuestions === 'boolean') sq.checked = p.shuffleQuestions;
     const so = document.getElementById('cfg-shuffle-options');
     if (so && typeof p.shuffleOptions === 'boolean') so.checked = p.shuffleOptions;
-    const hm = document.getElementById('cfg-hide-multi');
-    if (hm) hm.checked = (p.hideMultiV2 && typeof p.hideMulti === 'boolean') ? p.hideMulti : true;
     const et = document.getElementById('cfg-exam-time');
-    if (et && p.examTime && [...et.options].some(o => o.value === p.examTime)) et.value = p.examTime;
+    if (et) {
+        if (p.examTime && [...et.options].some(o => o.value === p.examTime)) et.value = p.examTime;
+        else et.value = 'per_60';
+    }
     setQuizMode(p.mode === 'exam' ? 'exam' : 'practice');
 }
 
@@ -790,6 +802,7 @@ window.updateCfgSummary = function () {
     const willUse = countVal === 'ALL' ? total : Math.min(total, parseInt(countVal, 10));
     if (!chosen.size) {
         el.innerHTML = `<span class="text-amber-400">Bifează cel puțin o materie.</span>`;
+        updateExamTimePreview(0);
         return;
     }
     const prog = loadProgress();
@@ -798,13 +811,37 @@ window.updateCfgSummary = function () {
     el.textContent = total
         ? `${chosen.size} ${chosen.size === 1 ? 'materie selectată' : 'materii selectate'} · ${total} întrebări disponibile${passTxt} (sesiunea va avea ${willUse}).`
         : 'Nu există întrebări pentru selecția curentă.';
+    updateExamTimePreview(willUse);
 };
+
+function updateExamTimePreview(forcedCount) {
+    const preview = document.getElementById('cfg-exam-time-preview');
+    if (!preview) return;
+    let count = typeof forcedCount === 'number' ? forcedCount : 0;
+    if (typeof forcedCount !== 'number') {
+        const year = document.getElementById('cfg-year')?.value || 'ALL';
+        const sem = document.getElementById('cfg-semester')?.value || 'ALL';
+        const visible = getFilteredCategories(year, sem).map(c => c.code);
+        const chosen = new Set(visible.filter(code => cfgSelectedSubjects?.has(code)));
+        const avail = chosen.size ? getCfgAvailableQuestions(year, sem, chosen) : [];
+        const countVal = document.getElementById('cfg-count')?.value || 'ALL';
+        count = countVal === 'ALL' ? avail.length : Math.min(avail.length, parseInt(countVal, 10) || 0);
+    }
+    const sel = document.getElementById('cfg-exam-time')?.value || 'per_60';
+    if (sel === 'none') {
+        preview.innerHTML = `<i class="fa-solid fa-infinity text-amber-400"></i><span>Fără limită de timp (${count} ${count === 1 ? 'întrebare' : 'întrebări'})</span>`;
+        return;
+    }
+    const totalSec = count > 0 ? computeExamSeconds(count) : 0;
+    preview.innerHTML = `<i class="fa-solid fa-hourglass-half text-amber-400"></i><span>Total estimat: <strong class="text-white">${count > 0 ? formatClock(totalSec) : '—'}</strong>${count > 0 ? ` (${count} ${count === 1 ? 'întrebare' : 'întrebări'})` : ''}</span>`;
+}
 
 function renderQuickStudyBar() {
     const bar = document.getElementById('quick-study-bar');
     if (!bar) return;
     const s = loadStats();
     const bms = loadBookmarks();
+    const dks = loadDontKnow();
     const now = Date.now();
     const existingIds = new Set(window.questions.map(q => q.id));
 
@@ -816,8 +853,9 @@ function renderQuickStudyBar() {
         if (isTroublesome(e)) wrongCount++;
     });
     const bmCount = [...bms].filter(id => existingIds.has(id)).length;
+    const dkCount = [...dks].filter(id => existingIds.has(id)).length;
 
-    if (!dueCount && !wrongCount && !bmCount && window.currentUser) {
+    if (!dueCount && !wrongCount && !bmCount && !dkCount && window.currentUser) {
         bar.classList.add('hidden');
         return;
     }
@@ -831,6 +869,11 @@ function renderQuickStudyBar() {
     if (wrongCount > 0) {
         pills.push(`<button type="button" onclick="practiceWrong()" class="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-bold flex items-center gap-2 transition-all">
             <i class="fa-solid fa-bullseye"></i> Greșite: <span class="bg-red-500/30 text-red-200 px-1.5 py-0.5 rounded-md">${wrongCount}</span>
+        </button>`);
+    }
+    if (dkCount > 0) {
+        pills.push(`<button type="button" onclick="practiceDontKnow()" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-bold flex items-center gap-2 transition-all">
+            <i class="fa-regular fa-circle-question"></i> De revizuit (Nu știu): <span class="bg-cyan-500/30 text-cyan-200 px-1.5 py-0.5 rounded-md">${dkCount}</span>
         </button>`);
     }
     if (bmCount > 0) {
@@ -961,8 +1004,114 @@ window.resetSubjectNames = function () {
 };
 
 // =========================================================================
-// 6. QUIZ ENGINE (MOD EXERSARE + SIMULARE EXAMEN + NU ȘTIU + SRS + MARCAJE)
+// 6. QUIZ ENGINE (MOD EXERSARE + EXAMEN + 0 CORECTE + NU ȘTIU + CONFIRM MODAL)
 // =========================================================================
+let quizConfirmCallback = null;
+
+window.openQuizConfirmModal = function ({
+    title = 'Confirmare',
+    message = '',
+    confirmText = 'Confirmă',
+    cancelText = 'Anulează',
+    tone = 'amber',
+    icon = 'fa-circle-question',
+    onConfirm = null,
+} = {}) {
+    const modal = document.getElementById('quiz-confirm-modal');
+    if (!modal) {
+        if (typeof onConfirm === 'function' && confirm(`${title}\n\n${message}`)) onConfirm();
+        return;
+    }
+    quizConfirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
+
+    const iconWrap = document.getElementById('qcm-icon');
+    const titleEl = document.getElementById('qcm-title');
+    const msgEl = document.getElementById('qcm-message');
+    const cancelBtn = document.getElementById('qcm-cancel-btn');
+    const confirmBtn = document.getElementById('qcm-confirm-btn');
+
+    const toneMap = {
+        amber: {
+            iconCls: 'w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 text-lg',
+            btnCls: 'px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-sm shadow-lg transition-all',
+        },
+        sky: {
+            iconCls: 'w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0 text-lg',
+            btnCls: 'px-5 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded-xl text-sm shadow-lg transition-all',
+        },
+        emerald: {
+            iconCls: 'w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 text-lg',
+            btnCls: 'px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl text-sm shadow-lg transition-all',
+        },
+        red: {
+            iconCls: 'w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0 text-lg',
+            btnCls: 'px-5 py-2.5 bg-red-500 hover:bg-red-400 text-white font-bold rounded-xl text-sm shadow-lg transition-all',
+        },
+    };
+    const style = toneMap[tone] || toneMap.amber;
+
+    if (iconWrap) {
+        iconWrap.className = style.iconCls;
+        iconWrap.innerHTML = `<i class="fa-solid ${icon}"></i>`;
+    }
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (cancelBtn) cancelBtn.textContent = cancelText;
+    if (confirmBtn) {
+        confirmBtn.className = style.btnCls;
+        confirmBtn.textContent = confirmText;
+    }
+
+    const fsStage = document.getElementById('quiz-fs-stage');
+    const isFsActive = typeof fsOpen !== 'undefined' && fsOpen && !!fsStage;
+    if (isFsActive && modal.parentElement !== fsStage) {
+        fsStage.appendChild(modal);
+    } else if (!isFsActive && modal.parentElement !== document.body) {
+        document.body.appendChild(modal);
+    }
+
+    modal.classList.remove('hidden');
+    setTimeout(() => cancelBtn?.focus(), 20);
+};
+
+window.closeQuizConfirmModal = function () {
+    quizConfirmCallback = null;
+    const modal = document.getElementById('quiz-confirm-modal');
+    if (modal) modal.classList.add('hidden');
+};
+
+window.acceptQuizConfirmModal = function () {
+    const cb = quizConfirmCallback;
+    closeQuizConfirmModal();
+    if (cb) cb();
+};
+
+function evaluateQuestionSelection(q, selectedIdxSet, explicitZero = false) {
+    const opts = Array.isArray(q?.preparedOptions) ? q.preparedOptions : [];
+    if (!opts.length) return { isCorrect: false, correctCount: 0, isZeroQuestion: true };
+
+    const sel = selectedIdxSet instanceof Set ? selectedIdxSet : new Set(Array.isArray(selectedIdxSet) ? selectedIdxSet : []);
+    const correctCount = opts.reduce((acc, o) => acc + (o && o.correct ? 1 : 0), 0);
+
+    if (correctCount === 0) {
+        const ok = explicitZero === true && sel.size === 0;
+        return { isCorrect: ok, correctCount: 0, isZeroQuestion: true };
+    }
+
+    if (explicitZero || sel.size !== correctCount) {
+        return { isCorrect: false, correctCount, isZeroQuestion: false };
+    }
+
+    let ok = true;
+    for (const idx of sel) {
+        if (!opts[idx] || !opts[idx].correct) {
+            ok = false;
+            break;
+        }
+    }
+    return { isCorrect: ok, correctCount, isZeroQuestion: false };
+}
+
 let quiz = {
     mode: 'practice',
     questions: [],
@@ -971,11 +1120,18 @@ let quiz = {
     scoreWrong: 0,
     answered: false,
     userAnswers: {},
+    practiceZero: false,
     examAnswers: {},
+    examZero: {},
+    examDontKnow: {},
     examFlagged: {},
     examStartedAt: 0,
     examTotalSec: 0,
     examRemainingSec: 0,
+    examDeadlineAt: 0,
+    examNoLimit: false,
+    examWarned5m: false,
+    examWarned1m: false,
     history: [],
     cfg: null
 };
@@ -989,7 +1145,7 @@ function stopExamTimer() {
 }
 
 function formatClock(sec) {
-    const s = Math.max(0, Math.floor(sec));
+    const s = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     const r = s % 60;
@@ -997,58 +1153,103 @@ function formatClock(sec) {
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
+function countExamAnswered() {
+    let n = 0;
+    for (let i = 0; i < quiz.questions.length; i++) {
+        const hasOpts = Array.isArray(quiz.examAnswers[i]) && quiz.examAnswers[i].length > 0;
+        const hasZero = !!quiz.examZero[i];
+        if (hasOpts || hasZero) n++;
+    }
+    return n;
+}
+
+function countExamDontKnow() {
+    let n = 0;
+    for (let i = 0; i < quiz.questions.length; i++) {
+        if (quiz.examDontKnow[i]) n++;
+    }
+    return n;
+}
+
 function updateExamClockUI() {
     const clock = document.getElementById('quiz-exam-clock');
     const box = document.getElementById('quiz-exam-timer');
-    if (clock) clock.textContent = formatClock(quiz.examRemainingSec);
-    if (box) {
-        if (quiz.examRemainingSec <= 60) {
-            box.className = 'bg-red-500/20 border border-red-500 text-red-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm animate-pulse';
-        } else if (quiz.examRemainingSec <= 300) {
-            box.className = 'bg-amber-500/20 border border-amber-500 text-amber-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
-        } else {
-            box.className = 'bg-amber-500/10 border border-amber-500/40 text-amber-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
+    if (quiz.examNoLimit) {
+        if (clock) clock.textContent = '∞';
+        if (box) box.className = 'bg-slate-800 border border-slate-700 text-slate-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
+    } else {
+        if (clock) clock.textContent = formatClock(quiz.examRemainingSec);
+        if (box) {
+            if (quiz.examRemainingSec <= 60) {
+                box.className = 'bg-red-500/20 border border-red-500 text-red-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm animate-pulse';
+            } else if (quiz.examRemainingSec <= 300) {
+                box.className = 'bg-amber-500/20 border border-amber-500 text-amber-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
+            } else {
+                box.className = 'bg-amber-500/10 border border-amber-500/40 text-amber-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-mono text-sm';
+            }
         }
     }
-    const answeredCount = Object.values(quiz.examAnswers).filter(arr => Array.isArray(arr) && arr.length > 0).length;
     const ansEl = document.getElementById('quiz-exam-answered');
-    if (ansEl) ansEl.textContent = `${answeredCount}/${quiz.questions.length}`;
+    if (ansEl) ansEl.textContent = `${countExamAnswered()}/${quiz.questions.length}`;
 }
 
 function tickExamTimer() {
     if (quiz.mode !== 'exam') return stopExamTimer();
-    quiz.examRemainingSec = Math.max(0, quiz.examRemainingSec - 1);
+    if (quiz.examNoLimit || !quiz.examDeadlineAt) {
+        updateExamClockUI();
+        return;
+    }
+    const rem = Math.max(0, Math.ceil((quiz.examDeadlineAt - Date.now()) / 1000));
+    quiz.examRemainingSec = rem;
     updateExamClockUI();
-    if (quiz.examRemainingSec <= 0) {
+
+    if (rem > 0 && rem <= 300 && quiz.examTotalSec > 300 && !quiz.examWarned5m) {
+        quiz.examWarned5m = true;
+        showToast('Mai ai sub 5 minute rămase pentru examen.', 'info');
+    }
+    if (rem > 0 && rem <= 60 && quiz.examTotalSec > 60 && !quiz.examWarned1m) {
+        quiz.examWarned1m = true;
+        showToast('Atenție: mai ai mai puțin de 1 minut! Verifică răspunsurile.', 'error');
+    }
+
+    if (rem <= 0) {
         stopExamTimer();
+        closeQuizConfirmModal();
         showToast('Timpul alocat examenului a expirat! Lucrarea a fost predată automat.', 'info');
         finishExam(true);
     }
 }
 
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && quiz.mode === 'exam' && !quiz.examNoLimit && quiz.examDeadlineAt) {
+        tickExamTimer();
+    }
+});
+
 function computeExamSeconds(count) {
-    const sel = document.getElementById('cfg-exam-time')?.value || 'per_90';
+    const sel = document.getElementById('cfg-exam-time')?.value || 'per_60';
+    if (sel === 'none') return 0;
     if (sel.startsWith('per_')) {
-        const perQ = parseInt(sel.slice(4), 10) || 90;
-        return Math.max(60, count * perQ);
+        const perQ = parseInt(sel.slice(4), 10);
+        const safePerQ = Number.isFinite(perQ) && perQ > 0 ? perQ : 60;
+        return Math.max(30, count * safePerQ);
     }
-    if (sel.startsWith('fixed_')) {
-        const mins = parseInt(sel.slice(6), 10) || 60;
-        return mins * 60;
-    }
-    return Math.max(60, count * 90);
+    return Math.max(30, count * 60);
 }
 
 function beginQuizWith(list, cfg) {
     stopExamTimer();
+    closeQuizConfirmModal();
     const mode = cfg.mode === 'exam' ? 'exam' : 'practice';
     const prepared = list.map(q => {
-        const opts = q.options.map((o, i) => ({ ...o, origIdx: i }));
+        const opts = (q.options || []).map((o, i) => ({ ...o, origIdx: i }));
         if (cfg.shuffleOptions) shuffleArray(opts);
         return { ...q, preparedOptions: opts };
     });
 
-    const examTotalSec = mode === 'exam' ? computeExamSeconds(prepared.length) : 0;
+    const examNoLimit = mode === 'exam' && (document.getElementById('cfg-exam-time')?.value === 'none');
+    const examTotalSec = mode === 'exam' ? (examNoLimit ? 0 : computeExamSeconds(prepared.length)) : 0;
+    const now = Date.now();
 
     quiz = {
         mode,
@@ -1058,11 +1259,18 @@ function beginQuizWith(list, cfg) {
         scoreWrong: 0,
         answered: false,
         userAnswers: {},
+        practiceZero: false,
         examAnswers: {},
+        examZero: {},
+        examDontKnow: {},
         examFlagged: {},
-        examStartedAt: Date.now(),
+        examStartedAt: now,
         examTotalSec,
         examRemainingSec: examTotalSec,
+        examDeadlineAt: examTotalSec > 0 ? now + examTotalSec * 1000 : 0,
+        examNoLimit,
+        examWarned5m: false,
+        examWarned1m: false,
         history: [],
         cfg
     };
@@ -1073,19 +1281,20 @@ function beginQuizWith(list, cfg) {
     document.getElementById('quiz-exam-nav-wrap').classList.toggle('hidden', !isExam);
     document.getElementById('quiz-practice-actions').classList.toggle('hidden', isExam);
     document.getElementById('quiz-exam-actions').classList.toggle('hidden', !isExam);
+    document.getElementById('quiz-zero-option-wrap')?.classList.remove('hidden');
     document.getElementById('quiz-progress-label').textContent = isExam ? 'Simulare Examen' : 'Progres Sesiune';
 
     const hintEl = document.getElementById('quiz-shortcuts-hint');
     if (hintEl) {
         hintEl.innerHTML = isExam
-            ? '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&larr;</kbd>/<kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&rarr;</kbd> navigare'
-            : '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd>';
+            ? '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd>/<kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd> variante, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">0</kbd> niciun răspuns corect, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&larr;</kbd>/<kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">&rarr;</kbd> navigare'
+            : '<i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd>/<kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd> variante, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">0</kbd> niciun răspuns corect, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd> validează / următoare';
     }
 
     switchTab('quiz-active');
     if (isExam) {
         updateExamClockUI();
-        examTimerInterval = setInterval(tickExamTimer, 1000);
+        if (!examNoLimit) examTimerInterval = setInterval(tickExamTimer, 500);
     }
     renderCurrentQuestion();
 }
@@ -1096,7 +1305,6 @@ window.startQuiz = function () {
     const countVal = document.getElementById('cfg-count').value;
     const shuffleQ = document.getElementById('cfg-shuffle-questions').checked;
     const shuffleOpt = document.getElementById('cfg-shuffle-options').checked;
-    const hideMulti = document.getElementById('cfg-hide-multi').checked;
 
     const visibleCats = getFilteredCategories(year, sem).map(c => c.code);
     const chosenSubjects = new Set(visibleCats.filter(code => cfgSelectedSubjects?.has(code)));
@@ -1119,7 +1327,7 @@ window.startQuiz = function () {
     const label = subjArr.length === 1 ? (window.SUBJECT_LABELS[subjArr[0]] || subjArr[0]) : `${subjArr.length} materii`;
     beginQuizWith(selected, {
         year, sem, subjects: subjArr, countVal,
-        shuffleQ, shuffleOptions: shuffleOpt, hideMulti,
+        shuffleQ, shuffleOptions: shuffleOpt,
         mode: window.quizMode, label
     });
 };
@@ -1140,7 +1348,6 @@ window.repeatMissed = function () {
     shuffleArray(list);
     beginQuizWith(list, {
         shuffleOptions: quiz.cfg?.shuffleOptions ?? true,
-        hideMulti: quiz.cfg?.hideMulti ?? true,
         mode: 'practice',
         label: 'Repetare greșite',
         noCycle: true
@@ -1152,10 +1359,8 @@ window.practiceWrong = function (subject) {
     const list = window.questions.filter(q => (!subject || q.subject === subject) && isTroublesome(s.questions[q.id]));
     if (!list.length) return showToast('Nu ai întrebări greșite de repetat.', 'info');
     list.sort((a, b) => ((s.questions[b.id]?.w || 0) - (s.questions[a.id]?.w || 0)) || (Math.random() - 0.5));
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
-        hideMulti,
         mode: 'practice',
         label: subject ? `Greșite · ${window.SUBJECT_LABELS[subject] || subject}` : 'Întrebări greșite',
         noCycle: true
@@ -1172,10 +1377,8 @@ window.practiceSRSDue = function (subject) {
         const eb = s.questions[b.id] || {};
         return (ea.box || 0) - (eb.box || 0) || (ea.due || 0) - (eb.due || 0);
     });
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
-        hideMulti,
         mode: 'practice',
         label: subject ? `SRS · ${window.SUBJECT_LABELS[subject] || subject}` : 'Repetiție spațiată (SRS)',
         noCycle: true
@@ -1187,12 +1390,23 @@ window.practiceBookmarked = function () {
     const list = window.questions.filter(q => bms.has(q.id));
     if (!list.length) return showToast('Nu ai întrebări marcate încă.', 'info');
     shuffleArray(list);
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(list, {
         shuffleOptions: true,
-        hideMulti,
         mode: 'practice',
         label: 'Întrebări marcate (Capcane)',
+        noCycle: true
+    });
+};
+
+window.practiceDontKnow = function () {
+    const dks = loadDontKnow();
+    const list = window.questions.filter(q => dks.has(q.id));
+    if (!list.length) return showToast('Nu ai întrebări în lista „Nu știu” (De revizuit).', 'info');
+    shuffleArray(list);
+    beginQuizWith(list, {
+        shuffleOptions: true,
+        mode: 'practice',
+        label: 'De revizuit (Nu știu)',
         noCycle: true
     });
 };
@@ -1203,10 +1417,8 @@ window.practiceFilteredBank = function () {
     const copy = [...list];
     shuffleArray(copy);
     const search = document.getElementById('bank-search')?.value.trim();
-    const hideMulti = document.getElementById('cfg-hide-multi')?.checked ?? true;
     beginQuizWith(copy, {
         shuffleOptions: true,
-        hideMulti,
         mode: 'practice',
         label: search ? `Căutare: „${search.slice(0, 30)}”` : 'Selecție din Baza Întrebări',
         noCycle: true
@@ -1218,11 +1430,14 @@ function renderExamNav() {
     if (!nav || quiz.mode !== 'exam') return;
     nav.innerHTML = quiz.questions.map((_, i) => {
         const isCurrent = i === quiz.currentIndex;
-        const isAnswered = Array.isArray(quiz.examAnswers[i]) && quiz.examAnswers[i].length > 0;
+        const isAnswered = (Array.isArray(quiz.examAnswers[i]) && quiz.examAnswers[i].length > 0) || !!quiz.examZero[i];
+        const isDk = !!quiz.examDontKnow[i];
         const isFlagged = !!quiz.examFlagged[i];
         let cls = 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500';
-        if (isFlagged) cls = 'bg-purple-500/25 text-purple-200 border-purple-400';
+        if (isDk) cls = 'bg-sky-500/25 text-sky-200 border-sky-400';
         else if (isAnswered) cls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60';
+        if (isFlagged && !isDk && !isAnswered) cls = 'bg-purple-500/25 text-purple-200 border-purple-400';
+        else if (isFlagged) cls += ' outline outline-1 outline-purple-400/70';
         if (isCurrent) cls += ' ring-2 ring-amber-400 text-white font-bold';
         return `<button type="button" onclick="jumpToExamQuestion(${i})" class="w-8 h-8 rounded-lg border text-xs font-semibold transition-all flex items-center justify-center relative ${cls}">
             ${i + 1}${isFlagged ? '<span class="w-1.5 h-1.5 rounded-full bg-purple-300 absolute top-0.5 right-0.5"></span>' : ''}
@@ -1266,11 +1481,101 @@ function updateExamFlagBtn() {
     btn.innerHTML = `<i class="${flagged ? 'fa-solid' : 'fa-regular'} fa-flag"></i> <span>${flagged ? 'Marcat' : 'Verifică'}</span>`;
 }
 
+function updateZeroCorrectUI() {
+    const isExam = quiz.mode === 'exam';
+    const isZero = isExam ? !!quiz.examZero[quiz.currentIndex] : !!quiz.practiceZero;
+
+    const zeroBtn = document.getElementById('btn-zero-correct');
+    const zeroBox = document.getElementById('quiz-zero-box');
+    const zeroIcon = document.getElementById('quiz-zero-icon');
+    if (zeroBtn && zeroBox) {
+        zeroBtn.disabled = false;
+        zeroBtn.setAttribute('aria-checked', String(isZero));
+        zeroBtn.className = isZero
+            ? 'w-full group flex items-center gap-3.5 p-4 rounded-xl border-2 border-amber-500 bg-amber-500/15 cursor-pointer transition-all select-none text-left'
+            : 'w-full group flex items-center gap-3.5 p-4 rounded-xl border border-dashed border-slate-700 bg-slate-950/70 hover:border-amber-500/50 hover:bg-slate-900 cursor-pointer transition-all select-none text-left';
+        zeroBox.className = isZero
+            ? 'w-7 h-7 rounded-lg border-2 border-amber-400 bg-amber-500 text-slate-950 flex items-center justify-center font-bold text-xs shrink-0 transition-colors'
+            : 'w-7 h-7 rounded-lg border-2 border-slate-700 bg-slate-900 text-slate-400 group-hover:border-amber-500 flex items-center justify-center font-bold text-xs shrink-0 transition-colors';
+    }
+    if (zeroIcon) {
+        zeroIcon.classList.add('hidden');
+        zeroIcon.innerHTML = '';
+    }
+}
+
+function updateExamZeroAndDontKnowUI() {
+    if (quiz.mode !== 'exam') return;
+    updateZeroCorrectUI();
+    const isDk = !!quiz.examDontKnow[quiz.currentIndex];
+
+    const dkBtn = document.getElementById('btn-exam-dont-know');
+    if (dkBtn) {
+        dkBtn.className = isDk
+            ? 'px-4 py-3 bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 font-semibold rounded-xl border border-sky-400 transition-all text-sm flex items-center justify-center gap-1.5'
+            : 'px-4 py-3 bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center justify-center gap-1.5';
+        dkBtn.innerHTML = `<i class="${isDk ? 'fa-solid' : 'fa-regular'} fa-circle-question"></i> <span>${isDk ? 'Marcat: Nu știu' : 'Nu știu'}</span>`;
+    }
+}
+
+function clearOptionStylesUI() {
+    const q = quiz.questions[quiz.currentIndex];
+    if (!q) return;
+    q.preparedOptions.forEach((_, idx) => {
+        const btn = document.getElementById(`quiz-opt-${idx}`);
+        const letterBox = document.getElementById(`quiz-opt-letter-${idx}`);
+        if (btn) btn.className = 'group flex items-start gap-3.5 p-4 rounded-xl border border-slate-800 bg-slate-950 hover:border-amber-500/50 hover:bg-slate-900 cursor-pointer transition-all select-none';
+        if (letterBox) letterBox.className = 'w-7 h-7 rounded-lg border-2 border-slate-700 bg-slate-900 text-slate-400 group-hover:border-amber-500 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 transition-colors';
+    });
+}
+
+window.toggleZeroCorrect = function () {
+    if (quiz.mode === 'exam') {
+        const next = !quiz.examZero[quiz.currentIndex];
+        quiz.examZero[quiz.currentIndex] = next;
+        if (next) {
+            quiz.userAnswers = {};
+            quiz.examAnswers[quiz.currentIndex] = [];
+            quiz.examDontKnow[quiz.currentIndex] = false;
+            clearOptionStylesUI();
+        }
+        updateExamZeroAndDontKnowUI();
+        updateExamClockUI();
+        renderExamNav();
+        return;
+    }
+
+    if (quiz.answered) return;
+    const next = !quiz.practiceZero;
+    quiz.practiceZero = next;
+    if (next) {
+        quiz.userAnswers = {};
+        clearOptionStylesUI();
+    }
+    updateZeroCorrectUI();
+};
+
+window.toggleExamDontKnow = function () {
+    if (quiz.mode !== 'exam') return;
+    const next = !quiz.examDontKnow[quiz.currentIndex];
+    quiz.examDontKnow[quiz.currentIndex] = next;
+    if (next) {
+        quiz.userAnswers = {};
+        quiz.examAnswers[quiz.currentIndex] = [];
+        quiz.examZero[quiz.currentIndex] = false;
+        clearOptionStylesUI();
+    }
+    updateExamZeroAndDontKnowUI();
+    updateExamClockUI();
+    renderExamNav();
+};
+
 function renderCurrentQuestion() {
     const q = quiz.questions[quiz.currentIndex];
     const isExam = quiz.mode === 'exam';
     quiz.answered = false;
     quiz.userAnswers = {};
+    quiz.practiceZero = false;
 
     if (isExam) {
         const saved = quiz.examAnswers[quiz.currentIndex] || [];
@@ -1287,12 +1592,6 @@ function renderCurrentQuestion() {
 
     const pct = ((quiz.currentIndex + 1) / quiz.questions.length) * 100;
     document.getElementById('quiz-progress-fill').style.width = `${pct}%`;
-
-    const correctCount = q.preparedOptions.filter(o => o.correct).length;
-    const badgeMulti = document.getElementById('badge-multi-correct');
-    const hideMulti = !!(quiz.cfg && quiz.cfg.hideMulti);
-    if (correctCount > 1 && !hideMulti) badgeMulti.classList.remove('hidden');
-    else badgeMulti.classList.add('hidden');
 
     document.getElementById('quiz-question-text').textContent = q.text;
 
@@ -1321,15 +1620,23 @@ function renderCurrentQuestion() {
         optionsContainer.appendChild(btn);
     });
 
+    const zeroFb = document.getElementById('quiz-zero-feedback');
+    if (zeroFb) {
+        zeroFb.classList.add('hidden');
+        zeroFb.innerHTML = '';
+    }
     document.getElementById('quiz-explanation-box').classList.add('hidden');
 
+    document.getElementById('quiz-zero-option-wrap')?.classList.remove('hidden');
     if (isExam) {
         document.getElementById('btn-exam-prev').disabled = quiz.currentIndex === 0;
         document.getElementById('btn-exam-next').disabled = quiz.currentIndex === quiz.questions.length - 1;
         updateExamFlagBtn();
+        updateExamZeroAndDontKnowUI();
         updateExamClockUI();
         renderExamNav();
     } else {
+        updateZeroCorrectUI();
         document.getElementById('btn-dont-know').classList.remove('hidden');
         document.getElementById('btn-submit-answer').classList.remove('hidden');
         document.getElementById('btn-next-question').classList.add('hidden');
@@ -1341,6 +1648,7 @@ function toggleOption(idx) {
 
     const btn = document.getElementById(`quiz-opt-${idx}`);
     const letterBox = document.getElementById(`quiz-opt-letter-${idx}`);
+    if (!btn || !letterBox) return;
 
     if (quiz.userAnswers[idx]) {
         delete quiz.userAnswers[idx];
@@ -1353,15 +1661,26 @@ function toggleOption(idx) {
     }
 
     if (quiz.mode === 'exam') {
-        quiz.examAnswers[quiz.currentIndex] = Object.keys(quiz.userAnswers).map(Number);
+        const chosen = Object.keys(quiz.userAnswers).map(Number);
+        quiz.examAnswers[quiz.currentIndex] = chosen;
+        if (chosen.length > 0) {
+            quiz.examZero[quiz.currentIndex] = false;
+            quiz.examDontKnow[quiz.currentIndex] = false;
+            updateExamZeroAndDontKnowUI();
+        }
         updateExamClockUI();
         renderExamNav();
+    } else if (Object.keys(quiz.userAnswers).length > 0 && quiz.practiceZero) {
+        quiz.practiceZero = false;
+        updateZeroCorrectUI();
     }
 }
 
-function revealPracticeResult(isFullyCorrect, skipped = false) {
+function revealPracticeResult(isFullyCorrect, skipped = false, explicitZero = false) {
     const q = quiz.questions[quiz.currentIndex];
     quiz.answered = true;
+    const correctCount = q.preparedOptions.filter(o => o.correct).length;
+    const selectedCount = Object.keys(quiz.userAnswers).length;
 
     q.preparedOptions.forEach((opt, idx) => {
         const isSelected = !!quiz.userAnswers[idx];
@@ -1394,6 +1713,74 @@ function revealPracticeResult(isFullyCorrect, skipped = false) {
         }
     });
 
+    const zeroBtn = document.getElementById('btn-zero-correct');
+    const zeroBox = document.getElementById('quiz-zero-box');
+    const zeroIcon = document.getElementById('quiz-zero-icon');
+    const selectedZero = !skipped && (!!quiz.practiceZero || (explicitZero && selectedCount === 0));
+    if (zeroBtn && zeroBox) {
+        zeroBtn.disabled = true;
+        zeroBtn.setAttribute('aria-checked', String(selectedZero));
+        if (correctCount === 0 && selectedZero) {
+            zeroBtn.className = 'w-full flex items-center gap-3.5 p-4 rounded-xl border border-emerald-500 bg-emerald-500/10 transition-all select-none text-left';
+            zeroBox.className = 'w-7 h-7 rounded-lg bg-emerald-500 text-slate-950 flex items-center justify-center font-bold text-xs shrink-0';
+            if (zeroIcon) {
+                zeroIcon.classList.remove('hidden');
+                zeroIcon.innerHTML = '<i class="fa-solid fa-circle-check text-emerald-400"></i>';
+            }
+        } else if (correctCount === 0 && !selectedZero) {
+            zeroBtn.className = skipped
+                ? 'w-full flex items-center gap-3.5 p-4 rounded-xl border-2 border-emerald-500/80 bg-emerald-500/10 transition-all select-none text-left'
+                : 'w-full flex items-center gap-3.5 p-4 rounded-xl border-2 border-dashed border-emerald-500/70 bg-emerald-500/5 transition-all select-none text-left';
+            zeroBox.className = 'w-7 h-7 rounded-lg border-2 border-emerald-500 text-emerald-400 flex items-center justify-center font-bold text-xs shrink-0';
+            if (zeroIcon) {
+                zeroIcon.classList.remove('hidden');
+                zeroIcon.innerHTML = skipped
+                    ? '<i class="fa-solid fa-circle-check text-emerald-400" title="0 variante corecte"></i>'
+                    : '<i class="fa-solid fa-triangle-exclamation text-amber-400" title="0 variante corecte (neales)"></i>';
+            }
+        } else if (correctCount > 0 && selectedZero) {
+            zeroBtn.className = 'w-full flex items-center gap-3.5 p-4 rounded-xl border border-red-500 bg-red-500/10 transition-all select-none text-left';
+            zeroBox.className = 'w-7 h-7 rounded-lg bg-red-500 text-white flex items-center justify-center font-bold text-xs shrink-0';
+            if (zeroIcon) {
+                zeroIcon.classList.remove('hidden');
+                zeroIcon.innerHTML = '<i class="fa-solid fa-circle-xmark text-red-400"></i>';
+            }
+        } else {
+            zeroBtn.className = 'w-full flex items-center gap-3.5 p-4 rounded-xl border border-slate-800/50 bg-slate-950/40 opacity-50 transition-all select-none text-left';
+            zeroBox.className = 'w-7 h-7 rounded-lg border-2 border-slate-700 bg-slate-900 text-slate-500 flex items-center justify-center font-bold text-xs shrink-0';
+            if (zeroIcon) {
+                zeroIcon.classList.add('hidden');
+                zeroIcon.innerHTML = '';
+            }
+        }
+    }
+
+    const zeroFb = document.getElementById('quiz-zero-feedback');
+    if (zeroFb) {
+        if (correctCount === 0 && skipped) {
+            zeroFb.className = 'rounded-xl p-4 text-sm font-semibold flex items-start gap-2.5 bg-sky-500/15 border border-sky-500/40 text-sky-200';
+            zeroFb.innerHTML = '<i class="fa-regular fa-circle-question text-sky-400 mt-0.5 shrink-0"></i><span>Această întrebare nu are nicio variantă corectă (0 răspunsuri corecte). A fost salvată în lista „De revizuit (Nu știu)”.</span>';
+            zeroFb.classList.remove('hidden');
+        } else if (correctCount === 0 && isFullyCorrect) {
+            zeroFb.className = 'rounded-xl p-4 text-sm font-semibold flex items-start gap-2.5 bg-emerald-500/15 border border-emerald-500/40 text-emerald-200';
+            zeroFb.innerHTML = '<i class="fa-solid fa-circle-check text-emerald-400 mt-0.5 shrink-0"></i><span>Corect! Această întrebare nu are nicio variantă corectă (0 răspunsuri corecte).</span>';
+            zeroFb.classList.remove('hidden');
+        } else if (correctCount === 0 && !isFullyCorrect) {
+            zeroFb.className = 'rounded-xl p-4 text-sm font-semibold flex items-start gap-2.5 bg-red-500/15 border border-red-500/40 text-red-200';
+            zeroFb.innerHTML = '<i class="fa-solid fa-circle-xmark text-red-400 mt-0.5 shrink-0"></i><span>Greșit. Această întrebare nu are nicio variantă corectă (0 răspunsuri corecte).</span>';
+            zeroFb.classList.remove('hidden');
+        } else if (correctCount > 0 && !skipped && selectedCount === 0) {
+            zeroFb.className = 'rounded-xl p-4 text-sm font-semibold flex items-start gap-2.5 bg-red-500/15 border border-red-500/40 text-red-200';
+            zeroFb.innerHTML = '<i class="fa-solid fa-circle-xmark text-red-400 mt-0.5 shrink-0"></i><span>Greșit. Ai validat 0 răspunsuri, însă această întrebare are variante corecte (evidențiate mai sus).</span>';
+            zeroFb.classList.remove('hidden');
+        } else {
+            zeroFb.classList.add('hidden');
+            zeroFb.innerHTML = '';
+        }
+    }
+
+    if (skipped) addDontKnow(q.id);
+
     if (isFullyCorrect) quiz.scoreCorrect++;
     else quiz.scoreWrong++;
 
@@ -1402,6 +1789,9 @@ function revealPracticeResult(isFullyCorrect, skipped = false) {
         subject: q.subject,
         correct: isFullyCorrect,
         skipped,
+        dontKnow: skipped,
+        explicitZero: !skipped && explicitZero,
+        correctCount,
         selectedTexts: q.preparedOptions.filter((_, idx) => !!quiz.userAnswers[idx]).map(o => o.text),
     });
     recordAnswer(q, isFullyCorrect, quiz.cfg);
@@ -1430,24 +1820,57 @@ function revealPracticeResult(isFullyCorrect, skipped = false) {
 
 window.submitCurrentAnswer = function () {
     if (quiz.answered || quiz.mode === 'exam') return;
-    if (!Object.keys(quiz.userAnswers).length) {
-        showToast('Selectează cel puțin o variantă sau apasă „Nu știu”.', 'error');
+    const selectedKeys = Object.keys(quiz.userAnswers).map(Number);
+    const q = quiz.questions[quiz.currentIndex];
+
+    if (quiz.practiceZero) {
+        const res = evaluateQuestionSelection(q, new Set(), true);
+        revealPracticeResult(res.isCorrect, false, true);
         return;
     }
 
-    const q = quiz.questions[quiz.currentIndex];
-    let isFullyCorrect = true;
-    q.preparedOptions.forEach((opt, idx) => {
-        const isSelected = !!quiz.userAnswers[idx];
-        if ((opt.correct && !isSelected) || (!opt.correct && isSelected)) isFullyCorrect = false;
+    if (selectedKeys.length === 0) {
+        openQuizConfirmModal({
+            title: 'Validezi 0 răspunsuri?',
+            message: 'Nu ai bifat nicio variantă. Dacă ești sigur că această întrebare are 0 variante corecte, confirmă validarea. Dacă nu știi răspunsul, apasă „Anulează” și folosește butonul „Nu știu”.',
+            confirmText: 'Validează 0 răspunsuri',
+            cancelText: 'Anulează',
+            tone: 'amber',
+            icon: 'fa-triangle-exclamation',
+            onConfirm: () => {
+                if (quiz.answered || quiz.mode === 'exam') return;
+                const currQ = quiz.questions[quiz.currentIndex];
+                const res = evaluateQuestionSelection(currQ, new Set(), true);
+                revealPracticeResult(res.isCorrect, false, true);
+            },
+        });
+        return;
+    }
+
+    const res = evaluateQuestionSelection(q, new Set(selectedKeys), false);
+    revealPracticeResult(res.isCorrect, false, false);
+};
+
+window.requestDontKnow = function () {
+    if (quiz.answered || quiz.mode === 'exam') return;
+    openQuizConfirmModal({
+        title: 'Afișezi răspunsul corect?',
+        message: 'Întrebarea va fi marcată ca „Nu știu” (greșită în statistici) și salvată în lista separată „De revizuit (Nu știu)”, apoi vei vedea răspunsul și explicația.',
+        confirmText: 'Arată răspunsul',
+        cancelText: 'Anulează',
+        tone: 'sky',
+        icon: 'fa-eye',
+        onConfirm: () => {
+            skipAsDontKnow();
+        },
     });
-    revealPracticeResult(isFullyCorrect, false);
 };
 
 window.skipAsDontKnow = function () {
     if (quiz.answered || quiz.mode === 'exam') return;
     quiz.userAnswers = {};
-    revealPracticeResult(false, true);
+    quiz.practiceZero = false;
+    revealPracticeResult(false, true, false);
 };
 
 window.nextQuestion = function () {
@@ -1462,29 +1885,64 @@ window.nextQuestion = function () {
 window.finishExamConfirm = function () {
     if (quiz.mode !== 'exam') return;
     const total = quiz.questions.length;
-    const answeredCount = Object.values(quiz.examAnswers).filter(arr => Array.isArray(arr) && arr.length > 0).length;
-    const unanswered = total - answeredCount;
-    const msg = unanswered > 0
-        ? `Ai ${unanswered} ${unanswered === 1 ? 'întrebare nerăspunsă' : 'întrebări nerăspunse'} din ${total}. Predai examenul acum?`
+    const answeredCount = countExamAnswered();
+    const dkCount = countExamDontKnow();
+    const unanswered = Math.max(0, total - answeredCount - dkCount);
+
+    const parts = [];
+    if (unanswered > 0) parts.push(`${unanswered} ${unanswered === 1 ? 'nerăspunsă' : 'nerăspunse'} (0 pct)`);
+    if (dkCount > 0) parts.push(`${dkCount} „Nu știu” (0 pct, salvate de revizuit)`);
+
+    const msg = parts.length
+        ? `Situație din ${total} întrebări: ${answeredCount} ${answeredCount === 1 ? 'răspunsă' : 'răspunse'}, ${parts.join(', ')}. Predai examenul acum?`
         : `Ai răspuns la toate cele ${total} întrebări. Predai examenul pentru corectare?`;
-    if (confirm(msg)) finishExam(false);
+
+    openQuizConfirmModal({
+        title: 'Predai examenul?',
+        message: msg,
+        confirmText: 'Predă examenul',
+        cancelText: 'Anulează',
+        tone: 'emerald',
+        icon: 'fa-paper-plane',
+        onConfirm: () => {
+            if (quiz.mode !== 'exam') return;
+            finishExam(false);
+        },
+    });
 };
 
 function finishExam(timedOut = false) {
     stopExamTimer();
+    closeQuizConfirmModal();
     quiz.scoreCorrect = 0;
     quiz.scoreWrong = 0;
     quiz.history = [];
 
+    const newDontKnowIds = [];
+
     quiz.questions.forEach((q, i) => {
+        const isDk = !!quiz.examDontKnow[i];
+        const explicitZero = !!quiz.examZero[i];
         const selSet = new Set(quiz.examAnswers[i] || []);
-        let isCorrect = selSet.size > 0;
-        if (isCorrect) {
-            q.preparedOptions.forEach((opt, optIdx) => {
-                const chosen = selSet.has(optIdx);
-                if ((opt.correct && !chosen) || (!opt.correct && chosen)) isCorrect = false;
-            });
+        const opts = Array.isArray(q.preparedOptions) ? q.preparedOptions : [];
+        const correctCount = opts.reduce((acc, o) => acc + (o && o.correct ? 1 : 0), 0);
+
+        let isCorrect = false;
+        let skipped = false;
+
+        if (isDk) {
+            isCorrect = false;
+            skipped = true;
+            newDontKnowIds.push(q.id);
+        } else if (selSet.size === 0 && !explicitZero) {
+            isCorrect = false;
+            skipped = true;
+        } else {
+            const evalRes = evaluateQuestionSelection(q, selSet, explicitZero);
+            isCorrect = evalRes.isCorrect;
+            skipped = false;
         }
+
         if (isCorrect) quiz.scoreCorrect++;
         else quiz.scoreWrong++;
 
@@ -1492,11 +1950,21 @@ function finishExam(timedOut = false) {
             id: q.id,
             subject: q.subject,
             correct: isCorrect,
-            skipped: selSet.size === 0,
-            selectedTexts: q.preparedOptions.filter((_, optIdx) => selSet.has(optIdx)).map(o => o.text),
+            skipped,
+            dontKnow: isDk,
+            explicitZero: !isDk && explicitZero,
+            correctCount,
+            selectedTexts: opts.filter((_, optIdx) => selSet.has(optIdx)).map(o => o.text),
         });
         recordAnswer(q, isCorrect, quiz.cfg);
     });
+
+    if (newDontKnowIds.length) {
+        const dks = loadDontKnow();
+        newDontKnowIds.forEach(id => dks.add(id));
+        saveDontKnow(dks);
+        renderQuickStudyBar();
+    }
 
     quiz.examElapsedSec = Math.max(1, Math.round((Date.now() - quiz.examStartedAt) / 1000));
     quiz.examTimedOut = timedOut;
@@ -1505,15 +1973,18 @@ function finishExam(timedOut = false) {
 
 function showResults() {
     stopExamTimer();
+    closeQuizConfirmModal();
     const total = quiz.questions.length;
-    const correct = quiz.scoreCorrect;
-    const pct = total ? Math.round((correct / total) * 100) : 0;
-    const grade = total ? Math.max(1, (correct / total) * 10).toFixed(2) : '1.00';
+    const correct = Number.isFinite(quiz.scoreCorrect) ? quiz.scoreCorrect : 0;
+    const rawPct = total > 0 ? (correct / total) * 100 : 0;
+    const pct = Number.isFinite(rawPct) ? Math.round(rawPct) : 0;
+    const rawGrade = total > 0 ? Math.max(1, (correct / total) * 10) : 1;
+    const grade = Number.isFinite(rawGrade) ? rawGrade.toFixed(2) : '1.00';
 
     document.getElementById('res-title').textContent = quiz.mode === 'exam' ? 'Simulare Examen Finalizată!' : 'Sesiune Finalizată!';
     const durEl = document.getElementById('res-duration-badge');
     if (quiz.mode === 'exam' && durEl) {
-        durEl.textContent = `Timp folosit: ${formatClock(quiz.examElapsedSec || 0)}${quiz.examTimedOut ? ' (timp expirat)' : ''}`;
+        durEl.textContent = `Timp folosit: ${formatClock(quiz.examElapsedSec || 0)}${quiz.examTimedOut ? ' (timp expirat)' : quiz.examNoLimit ? ' (fără limită)' : ''}`;
         durEl.classList.remove('hidden');
     } else if (durEl) {
         durEl.classList.add('hidden');
@@ -1549,9 +2020,23 @@ function showResults() {
             const q = byId.get(h.id);
             if (!q) return '';
             const isBm = bms.has(q.id);
-            const selectedHtml = h.skipped
-                ? `<div class="text-xs text-slate-500 italic">Răspunsul tău: Nu ai ales nicio variantă / Nu știu</div>`
-                : `<div class="text-xs text-red-300/90"><span class="text-slate-400">Ai ales:</span> ${h.selectedTexts.map(t => escapeHtml(t)).join('; ')}</div>`;
+            const correctOpts = (q.options || []).filter(o => o.correct);
+
+            let selectedHtml = '';
+            if (h.dontKnow) {
+                selectedHtml = `<div class="text-xs text-sky-300 italic"><i class="fa-regular fa-circle-question mr-1"></i>Răspunsul tău: Nu știu (salvată în lista De revizuit)</div>`;
+            } else if (h.explicitZero) {
+                selectedHtml = `<div class="text-xs text-red-300/90"><span class="text-slate-400">Ai ales:</span> Niciun răspuns corect (0 variante corecte)</div>`;
+            } else if (h.skipped) {
+                selectedHtml = `<div class="text-xs text-slate-500 italic">Răspunsul tău: Nu ai ales nicio variantă (nerăspunsă)</div>`;
+            } else {
+                selectedHtml = `<div class="text-xs text-red-300/90"><span class="text-slate-400">Ai ales:</span> ${h.selectedTexts.map(t => escapeHtml(t)).join('; ')}</div>`;
+            }
+
+            const correctHtml = correctOpts.length === 0
+                ? `<div class="text-xs text-emerald-300 font-semibold flex items-center gap-1.5"><i class="fa-solid fa-ban shrink-0"></i><span>Răspuns corect: Niciun răspuns corect (0 variante corecte)</span></div>`
+                : `<ul class="space-y-1 text-xs text-emerald-300">${correctOpts.map(o => `<li class="flex gap-1.5"><i class="fa-solid fa-check mt-0.5 shrink-0"></i><span>${escapeHtml(o.text)}</span></li>`).join('')}</ul>`;
+
             return `<div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
                 <div class="flex items-center justify-between gap-2">
                     <span class="text-[11px] font-bold text-amber-400">${escapeHtml(window.SUBJECT_LABELS[q.subject] || q.subject)}</span>
@@ -1561,7 +2046,7 @@ function showResults() {
                 </div>
                 <p class="text-sm text-white font-medium leading-relaxed">${escapeHtml(q.text)}</p>
                 ${selectedHtml}
-                <ul class="space-y-1 text-xs text-emerald-300">${q.options.filter(o => o.correct).map(o => `<li class="flex gap-1.5"><i class="fa-solid fa-check mt-0.5 shrink-0"></i><span>${escapeHtml(o.text)}</span></li>`).join('')}</ul>
+                ${correctHtml}
                 ${q.explanation ? `<p class="text-xs text-slate-400 italic border-t border-slate-800 pt-2">${escapeHtml(q.explanation)}</p>` : ''}
             </div>`;
         }).join('');
@@ -1574,15 +2059,33 @@ function showResults() {
 }
 
 window.confirmExitQuiz = function () {
-    if (confirm('Ești sigur că vrei să părăsești sesiunea curentă?')) {
-        stopExamTimer();
-        syncUserStateNow();
-        switchTab('quiz-setup');
-    }
+    openQuizConfirmModal({
+        title: 'Părăsești sesiunea?',
+        message: 'Progresul nefinalizat din sesiunea curentă va fi pierdut.',
+        confirmText: 'Părăsește',
+        cancelText: 'Rămân aici',
+        tone: 'red',
+        icon: 'fa-right-from-bracket',
+        onConfirm: () => {
+            stopExamTimer();
+            syncUserStateNow();
+            switchTab('quiz-setup');
+        },
+    });
 };
 
 // Scurtături tastatură
 document.addEventListener('keydown', (e) => {
+    const confirmModal = document.getElementById('quiz-confirm-modal');
+    if (confirmModal && !confirmModal.classList.contains('hidden')) {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeQuizConfirmModal();
+        }
+        return;
+    }
+
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
 
     const activeTag = document.activeElement?.tagName;
@@ -1594,7 +2097,7 @@ document.addEventListener('keydown', (e) => {
     const modalIds = [
         'question-modal', 'auth-prompt-modal', 'user-auth-modal',
         'user-account-modal', 'settings-modal', 'reset-stats-modal',
-        'admin-reset-pin-modal', 'admin-reset-stats-modal'
+        'admin-reset-pin-modal', 'admin-reset-stats-modal', 'quiz-confirm-modal'
     ];
     if (modalIds.some(id => {
         const el = document.getElementById(id);
@@ -1614,12 +2117,17 @@ document.addEventListener('keydown', (e) => {
         const idx = key.charCodeAt(0) - 97;
         if (idx < q.preparedOptions.length) toggleOption(idx);
     } else if (quiz.mode === 'exam') {
-        if (e.key === 'ArrowLeft') { e.preventDefault(); prevExamQuestion(); }
+        if (key === '0') { e.preventDefault(); toggleZeroCorrect(); }
+        else if (key === 'n') { e.preventDefault(); toggleExamDontKnow(); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); prevExamQuestion(); }
         else if (e.key === 'ArrowRight' || isEnter) { e.preventDefault(); nextExamQuestion(); }
     } else {
-        if (key === 'n' && !quiz.answered) {
+        if (key === '0' && !quiz.answered) {
             e.preventDefault();
-            skipAsDontKnow();
+            toggleZeroCorrect();
+        } else if (key === 'n' && !quiz.answered) {
+            e.preventDefault();
+            requestDontKnow();
         } else if (isEnter) {
             e.preventDefault();
             if (!quiz.answered) submitCurrentAnswer();
@@ -1639,6 +2147,7 @@ function getFilteredBankQuestions() {
     const maint = document.getElementById('bank-maint-filter')?.value || 'ALL';
     const sort = document.getElementById('bank-sort-filter')?.value || 'DEFAULT';
     const bms = maint === 'BOOKMARKED' ? loadBookmarks() : null;
+    const dks = maint === 'DONT_KNOW' ? loadDontKnow() : null;
 
     let filtered = window.questions.filter(q => {
         if (year !== 'ALL' && Number(q.year || 1) !== Number(year)) return false;
@@ -1648,6 +2157,7 @@ function getFilteredBankQuestions() {
         if (maint === 'NO_EXPLANATION' && q.explanation && q.explanation.trim()) return false;
         if (maint === 'HAS_DISLIKES' && (Number(q.dislikes) || 0) <= 0) return false;
         if (maint === 'BOOKMARKED' && !bms.has(q.id)) return false;
+        if (maint === 'DONT_KNOW' && !dks.has(q.id)) return false;
 
         if (search) {
             const inText = q.text.toLowerCase().includes(search);
@@ -1689,11 +2199,14 @@ window.renderQuestionsBank = function () {
 
     const qv = loadQVotes();
     const bms = loadBookmarks();
+    const dks = loadDontKnow();
 
     container.innerHTML = filtered.map(q => {
         const isSelected = window.selectedQuestionIds.has(q.id);
         const myVote = qv[q.id] || 'NONE';
         const isBm = bms.has(q.id);
+        const isDk = dks.has(q.id);
+        const zeroCorrect = (q.options || []).every(o => !o.correct);
         const likeCls = myVote === 'LIKE'
             ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
             : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-emerald-300';
@@ -1719,9 +2232,13 @@ window.renderQuestionsBank = function () {
                     <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="toggleQuestionSelection('${escapeHtml(q.id)}', this.checked)" class="w-4 h-4 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 cursor-pointer shrink-0">
                     <span class="px-2.5 py-0.5 rounded-md text-xs font-bold uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20">${escapeHtml(window.SUBJECT_LABELS[q.subject] || q.subject)}</span>
                     <span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-800 text-slate-300">An ${q.year || 1} · Sem ${q.semester}</span>
+                    ${zeroCorrect ? '<span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">0 variante corecte</span>' : ''}
                     ${!(q.explanation && q.explanation.trim()) ? '<span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-slate-400 border border-slate-700">Fără explicație</span>' : ''}
                 </div>
                 <div class="flex items-center gap-1.5 flex-wrap">
+                    <button type="button" data-qdk="${escapeHtml(q.id)}" onclick="toggleDontKnow('${escapeHtml(q.id)}')" class="${isDk ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-cyan-300'} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1" title="Adaugă / scoate din lista De revizuit (Nu știu)">
+                        <i class="${isDk ? 'fa-solid' : 'fa-regular'} fa-circle-question"></i>
+                    </button>
                     <button type="button" data-qbm="${escapeHtml(q.id)}" onclick="toggleBookmark('${escapeHtml(q.id)}')" class="${bmCls} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1" title="Marchează întrebarea (capcană / de revizuit)">
                         <i class="${isBm ? 'fa-solid' : 'fa-regular'} fa-bookmark"></i>
                     </button>
@@ -1965,7 +2482,6 @@ window.saveQuestionForm = async function (event) {
     });
 
     if (options.length < 2) return showToast('Introdu cel puțin 2 variante de răspuns.', 'error');
-    if (!options.some(o => o.correct)) return showToast('Bifează cel puțin o variantă corectă!', 'error');
 
     const submitBtn = document.getElementById('modal-submit-btn');
     submitBtn.disabled = true;
@@ -2184,6 +2700,7 @@ window.importJSON = function (event) {
 const PROGRESS_KEY = 'quiz_progress_v1';
 const STATS_KEY = 'quiz_stats_v1';
 const BOOKMARKS_KEY = 'quiz_bookmarks_v1';
+const DONT_KNOW_KEY = 'quiz_dont_know_v1';
 const QVOTES_KEY = 'quiz_qvotes';
 const SRS_INTERVALS_DAYS = [0, 1, 3, 7, 14, 30];
 
@@ -2254,6 +2771,56 @@ function saveBookmarks(set) {
     try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(arr)); } catch { }
 }
 
+function readLocalDontKnow() {
+    try {
+        const arr = JSON.parse(localStorage.getItem(DONT_KNOW_KEY));
+        if (Array.isArray(arr)) return new Set(arr);
+    } catch { }
+    return new Set();
+}
+
+function loadDontKnow() {
+    if (window.currentUser) return new Set(window.userState.dontKnow || []);
+    return readLocalDontKnow();
+}
+
+function saveDontKnow(set) {
+    const arr = [...set].slice(0, 5000);
+    if (window.currentUser) {
+        window.userState.dontKnow = arr;
+        scheduleUserSync();
+        return;
+    }
+    try { localStorage.setItem(DONT_KNOW_KEY, JSON.stringify(arr)); } catch { }
+}
+
+function addDontKnow(qId) {
+    if (!qId) return;
+    const dks = loadDontKnow();
+    if (!dks.has(qId)) {
+        dks.add(qId);
+        saveDontKnow(dks);
+        renderQuickStudyBar();
+    }
+}
+
+window.toggleDontKnow = function (qId) {
+    const dks = loadDontKnow();
+    const nowDk = !dks.has(qId);
+    if (nowDk) dks.add(qId); else dks.delete(qId);
+    saveDontKnow(dks);
+
+    document.querySelectorAll(`[data-qdk="${CSS.escape(qId)}"]`).forEach(btn => {
+        btn.className = `${nowDk ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-cyan-300'} text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1`;
+        btn.innerHTML = `<i class="${nowDk ? 'fa-solid' : 'fa-regular'} fa-circle-question"></i>`;
+    });
+    renderQuickStudyBar();
+    showToast(nowDk ? 'Adăugată în lista „De revizuit (Nu știu)”.' : 'Eliminată din lista „Nu știu”.', 'info');
+    if (document.getElementById('bank-maint-filter')?.value === 'DONT_KNOW' && !document.getElementById('tab-questions-bank').classList.contains('hidden')) {
+        renderQuestionsBank();
+    }
+};
+
 function subjectProgressInfo(code, year, sem, prog) {
     const qs = getCfgAvailableQuestions(year, sem, new Set([code]));
     if (!qs.length) return { done: 0, total: 0, passes: prog.passes[code] || 0 };
@@ -2268,11 +2835,17 @@ function countUnseenIn(pool, prog) {
     return pool.filter(q => (prog.counts[q.id] || 0) === floor).length;
 }
 
-function drawLeastSeen(pool, limit, shuffle) {
-    const prog = loadProgress();
-    const inflight = new Set(prog.inflight || []);
+function isEdgeCaseQuestion(q) {
+    const opts = Array.isArray(q?.options) ? q.options : [];
+    if (!opts.length) return false;
+    const cc = opts.filter(o => o.correct).length;
+    return cc === 0 || cc === opts.length;
+}
+
+function takeLeastSeen(subPool, maxCount, prog, inflight, shuffle) {
+    if (!subPool.length || maxCount <= 0) return [];
     const byCount = new Map();
-    pool.forEach(q => {
+    subPool.forEach(q => {
         const c = (prog.counts[q.id] || 0) + (inflight.has(q.id) ? 0.5 : 0);
         if (!byCount.has(c)) byCount.set(c, []);
         byCount.get(c).push(q);
@@ -2283,12 +2856,66 @@ function drawLeastSeen(pool, limit, shuffle) {
         if (shuffle) shuffleArray(group);
         for (const q of group) {
             out.push(q);
-            if (out.length >= limit) break;
+            if (out.length >= maxCount) return out;
         }
-        if (out.length >= limit) break;
     }
-    if (shuffle) shuffleArray(out);
     return out;
+}
+
+function spreadEdgeCases(normals, edges) {
+    if (!edges.length) return normals;
+    if (!normals.length) return edges;
+    const result = [...normals];
+    const step = result.length / edges.length;
+    const insertPositions = [];
+    for (let i = 0; i < edges.length; i++) {
+        const start = Math.floor(i * step);
+        const end = Math.max(start + 1, Math.floor((i + 1) * step));
+        const minPos = i === 0 && end > 1 ? 1 : start;
+        const pos = minPos + Math.floor(Math.random() * Math.max(1, end - minPos + 1));
+        insertPositions.push(Math.min(result.length, pos));
+    }
+    insertPositions.sort((a, b) => b - a);
+    insertPositions.forEach((pos, idx) => {
+        result.splice(pos, 0, edges[idx]);
+    });
+    return result;
+}
+
+function drawLeastSeen(pool, limit, shuffle) {
+    const prog = loadProgress();
+    const inflight = new Set(prog.inflight || []);
+
+    const edgePool = pool.filter(isEdgeCaseQuestion);
+    const normalPool = pool.filter(q => !isEdgeCaseQuestion(q));
+
+    if (!shuffle || !edgePool.length || !normalPool.length) {
+        const picked = takeLeastSeen(pool, limit, prog, inflight, shuffle);
+        if (shuffle) shuffleArray(picked);
+        return picked;
+    }
+
+    let pickedEdges;
+    let pickedNormals;
+    if (limit >= pool.length) {
+        pickedEdges = takeLeastSeen(edgePool, edgePool.length, prog, inflight, true);
+        pickedNormals = takeLeastSeen(normalPool, normalPool.length, prog, inflight, true);
+    } else {
+        const targetPct = 0.02 + Math.random() * 0.06;
+        const desiredEdges = Math.round(limit * targetPct);
+        const maxEdges = Math.min(edgePool.length, Math.max(desiredEdges, limit >= 13 && desiredEdges === 0 ? 1 : 0));
+        pickedEdges = takeLeastSeen(edgePool, maxEdges, prog, inflight, true);
+        pickedNormals = takeLeastSeen(normalPool, limit - pickedEdges.length, prog, inflight, true);
+        if (pickedNormals.length + pickedEdges.length < limit) {
+            const used = new Set(pickedEdges.map(q => q.id));
+            const restEdges = edgePool.filter(q => !used.has(q.id));
+            pickedEdges = pickedEdges.concat(takeLeastSeen(restEdges, limit - pickedNormals.length - pickedEdges.length, prog, inflight, true));
+        }
+    }
+
+    shuffleArray(pickedNormals);
+    shuffleArray(pickedEdges);
+    return spreadEdgeCases(pickedNormals, pickedEdges);
 }
 
 function markInflight(list) {
@@ -2476,6 +3103,7 @@ function renderStats() {
     const s = loadStats();
     const prog = loadProgress();
     const bms = loadBookmarks();
+    const dks = loadDontKnow();
     const now = Date.now();
     const byId = new Map(window.questions.map(q => [q.id, q]));
 
@@ -2502,8 +3130,9 @@ function renderStats() {
         .filter(([id, e]) => byId.has(id) && isDueSRS(e, now));
 
     const bmCount = [...bms].filter(id => byId.has(id)).length;
+    const dkCount = [...dks].filter(id => byId.has(id)).length;
 
-    if (!totalAns && !s.sessions.length && !bmCount) {
+    if (!totalAns && !s.sessions.length && !bmCount && !dkCount) {
         box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
             <i class="fa-solid fa-chart-column text-4xl text-slate-700"></i>
             <p class="text-slate-400 text-sm">Încă nu ai răspuns la întrebări. Rezolvă câteva grile și revino aici.</p>
@@ -2531,7 +3160,7 @@ function renderStats() {
     });
 
     box.innerHTML = `
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div class="grid grid-cols-2 sm:grid-cols-6 gap-3">
             <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
                 <div class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Sesiuni</div>
                 <div class="text-2xl font-black text-white mt-1">${s.sessions.length}</div>
@@ -2548,7 +3177,11 @@ function renderStats() {
                 <div class="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">Scadente SRS</div>
                 <div class="text-2xl font-black text-amber-300 mt-1">${dueList.length}</div>
             </div>
-            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center col-span-2 sm:col-span-1">
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
+                <div class="text-[11px] uppercase tracking-wider text-cyan-400 font-semibold">Nu știu</div>
+                <div class="text-2xl font-black text-cyan-300 mt-1">${dkCount}</div>
+            </div>
+            <div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center">
                 <div class="text-[11px] uppercase tracking-wider text-sky-400 font-semibold">Marcate</div>
                 <div class="text-2xl font-black text-sky-300 mt-1">${bmCount}</div>
             </div>
@@ -2557,6 +3190,7 @@ function renderStats() {
         <div class="flex flex-wrap gap-2.5">
             ${dueList.length ? `<button onclick="practiceSRSDue()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-brain"></i> Revizuiește scadentele SRS (${dueList.length})</button>` : ''}
             ${wrongList.length ? `<button onclick="practiceWrong()" class="px-4 py-2.5 bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-bullseye"></i> Exersează greșitele (${wrongList.length})</button>` : ''}
+            ${dkCount ? `<button onclick="practiceDontKnow()" class="px-4 py-2.5 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-regular fa-circle-question"></i> Exersează „Nu știu” (${dkCount})</button>` : ''}
             ${bmCount ? `<button onclick="practiceBookmarked()" class="px-4 py-2.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-bold rounded-xl text-xs sm:text-sm transition-all flex items-center gap-2"><i class="fa-solid fa-bookmark"></i> Exersează marcatele (${bmCount})</button>` : ''}
         </div>
 
@@ -3061,7 +3695,10 @@ window.enterQuizFullscreen = async function () {
     el.classList.add('quiz-fs');
     document.body.classList.add('quiz-fs-open');
     const toast = document.getElementById('toast-container');
-    if (toast) document.getElementById('quiz-fs-stage').appendChild(toast);
+    const stage = document.getElementById('quiz-fs-stage');
+    if (toast && stage) stage.appendChild(toast);
+    const qcm = document.getElementById('quiz-confirm-modal');
+    if (qcm && stage) stage.appendChild(qcm);
     try {
         const req = el.requestFullscreen || el.webkitRequestFullscreen;
         if (req) await req.call(el);
@@ -3079,6 +3716,8 @@ window.exitQuizFullscreen = function () {
     document.body.classList.remove('quiz-fs-open');
     const toast = document.getElementById('toast-container');
     if (toast) document.body.prepend(toast);
+    const qcm = document.getElementById('quiz-confirm-modal');
+    if (qcm) document.body.appendChild(qcm);
     try { screen.orientation?.unlock?.(); } catch { }
     if (document.fullscreenElement || document.webkitFullscreenElement) {
         try { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch { }
@@ -3096,7 +3735,12 @@ window.setQuizOrientation = function (mode) {
 }));
 window.addEventListener('resize', updateFsOrientation);
 window.addEventListener('orientationchange', updateFsOrientation);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && fsOpen) exitQuizFullscreen(); });
+document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const qcm = document.getElementById('quiz-confirm-modal');
+    if (qcm && !qcm.classList.contains('hidden')) return;
+    if (fsOpen) exitQuizFullscreen();
+});
 
 // =========================================================================
 // 14. UTILITARE & PORNIRE

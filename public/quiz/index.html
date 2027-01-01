@@ -76,6 +76,7 @@
         #quiz-fs-controls button:hover { color: #fff; }
         #quiz-fs-controls button.fs-active { color: #fbbf24; border-color: rgba(245,158,11,.6); }
         #tab-quiz-active.quiz-fs #toast-container { position: absolute; top: 3rem; right: .75rem; }
+        #tab-quiz-active.quiz-fs #quiz-confirm-modal { position: absolute; inset: 0; }
         body.quiz-fs-open { overflow: hidden; }
         /* ecran vertical, dar ai ales „orizontal” și telefonul nu poate bloca orientarea: conținutul se rotește (stratul interior, nu elementul în ecran complet nativ) */
         #tab-quiz-active.quiz-fs.quiz-fs-rotate #quiz-fs-stage { inset: auto; top: 0; left: 100vw; left: 100dvw; width: 100vh; width: 100dvh; height: 100vw; height: 100dvw; transform: rotate(90deg); transform-origin: 0 0; }
@@ -203,7 +204,7 @@
                         <div class="font-bold text-amber-300 flex items-center gap-1.5"><i class="fa-solid fa-play"></i> Cum funcționează?</div>
                         <ul class="space-y-1.5 list-disc list-inside text-slate-400 leading-relaxed">
                             <li>Alege <strong class="text-slate-200">Mod Exersare</strong> (feedback imediat + repetiție spațiată) sau <strong class="text-amber-300">Simulare Examen</strong> (cronometru &amp; corectare la final).</li>
-                            <li>Folosește butonul <strong class="text-slate-200">Nu știu</strong> în modul exersare dacă nu ești sigur, ca să vezi direct explicația fără să ghicești la noroc.</li>
+                            <li>Folosește butonul <strong class="text-slate-200">Nu știu</strong> (în exersare sau examen) când nu ești sigur — întrebarea se salvează separat în lista <strong class="text-sky-300">De revizuit (Nu știu)</strong>.</li>
                             <li>Salvează întrebările „capcană” cu <i class="fa-regular fa-bookmark text-amber-400"></i> și creează-ți un cont simplu cu PIN ca să ai progresul sincronizat pe telefon și laptop.</li>
                         </ul>
                     </div>
@@ -212,7 +213,7 @@
                         <ul class="space-y-1.5 list-disc list-inside text-slate-400 leading-relaxed">
                             <li>Tastele <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">1-6</kbd> sau <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">A-F</kbd>: Selectează sau deselectează rapid opțiunile de răspuns.</li>
                             <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">Enter</kbd>: Validează răspunsul curent sau avansează la următoarea întrebare.</li>
-                            <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">N</kbd>: „Nu știu” (arată răspunsul) în Exersare. <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&larr;</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&rarr;</kbd>: Navigare în Simulare Examen.</li>
+                            <li>Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">0</kbd>: „0 răspunsuri corecte” (Exersare &amp; Examen). Tasta <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">N</kbd>: „Nu știu”. <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&larr;</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-200 font-mono">&rarr;</kbd>: Navigare în Examen.</li>
                         </ul>
                     </div>
                 </div>
@@ -245,23 +246,28 @@
                     </div>
 
                     <!-- Exam Mode Options -->
-                    <div id="cfg-exam-options" class="hidden bg-slate-950/80 border border-amber-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div class="space-y-0.5">
-                            <div class="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                                <i class="fa-solid fa-clock"></i> Timp Simulare Examen
+                    <div id="cfg-exam-options" class="hidden bg-slate-950/80 border border-amber-500/30 rounded-xl p-4 space-y-2.5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="space-y-0.5">
+                                <div class="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                                    <i class="fa-solid fa-clock"></i> Timp Simulare Examen
+                                </div>
+                                <p class="text-xs text-slate-400">Timpul se calculează dinamic (întrebări × timp/întrebare). La 00:00 examenul se predă automat.</p>
                             </div>
-                            <p class="text-xs text-slate-400">La expirarea timpului examenul se predă automat.</p>
+                            <select id="cfg-exam-time" onchange="updateCfgSummary(); saveCfgPrefs()" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
+                                <option value="per_30">30 sec / întrebare (0,5 min)</option>
+                                <option value="per_45">45 sec / întrebare (0,75 min)</option>
+                                <option value="per_60" selected>1 min / întrebare (Recomandat)</option>
+                                <option value="per_75">1,25 min / întrebare (75 sec)</option>
+                                <option value="per_90">1,5 min / întrebare (90 sec)</option>
+                                <option value="per_105">1,75 min / întrebare (105 sec)</option>
+                                <option value="none">Fără limită de timp</option>
+                            </select>
                         </div>
-                        <select id="cfg-exam-time" onchange="saveCfgPrefs()" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:ring-2 focus:ring-amber-500 outline-none">
-                            <option value="per_60">1 min / întrebare</option>
-                            <option value="per_90" selected>1,5 min / întrebare (recomandat)</option>
-                            <option value="per_120">2 min / întrebare</option>
-                            <option value="fixed_30">30 minute fix</option>
-                            <option value="fixed_45">45 minute fix</option>
-                            <option value="fixed_60">60 minute fix</option>
-                            <option value="fixed_90">90 minute fix</option>
-                            <option value="fixed_120">120 minute fix</option>
-                        </select>
+                        <div id="cfg-exam-time-preview" class="text-xs font-semibold text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2 flex items-center gap-2">
+                            <i class="fa-solid fa-hourglass-half text-amber-400"></i>
+                            <span>Total estimat: —</span>
+                        </div>
                     </div>
 
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
@@ -333,10 +339,6 @@
                             <label class="flex items-center justify-between gap-2 cursor-pointer group">
                                 <span class="text-sm text-slate-300 group-hover:text-white transition-colors">Amestecă opțiunile de răspuns</span>
                                 <input type="checkbox" id="cfg-shuffle-options" checked onchange="saveCfgPrefs()" class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
-                            </label>
-                            <label class="flex items-center justify-between gap-2 cursor-pointer group" title="La examen nu ți se spune dacă întrebarea are mai multe răspunsuri corecte">
-                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors">Ascunde indiciul de răspuns multiplu</span>
-                                <input type="checkbox" id="cfg-hide-multi" checked onchange="saveCfgPrefs()" class="w-5 h-5 rounded border-slate-700 text-amber-500 focus:ring-amber-500 accent-amber-500 shrink-0">
                             </label>
                         </div>
                     </div>
@@ -419,8 +421,9 @@
             <div id="quiz-exam-nav-wrap" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-lg space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                     <span class="font-semibold text-slate-300"><i class="fa-solid fa-table-cells text-amber-400 mr-1"></i> Navigator Examen</span>
-                    <div class="flex items-center gap-3">
+                    <div class="flex flex-wrap items-center gap-3">
                         <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500/40 border border-emerald-500"></span> Răspunsă</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-sky-500/40 border border-sky-400"></span> Nu știu</span>
                         <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-purple-500/40 border border-purple-400"></span> De verificat</span>
                         <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-slate-800 border border-slate-700"></span> Nerăspunsă</span>
                     </div>
@@ -430,17 +433,26 @@
 
             <!-- Question Card -->
             <div id="question-card" class="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-8 shadow-2xl space-y-6 relative">
-                <div id="badge-multi-correct" class="hidden inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
-                    <i class="fa-solid fa-bolt text-amber-400"></i> Mai mult de un răspuns corect
-                </div>
-
                 <div class="space-y-2">
                     <p id="quiz-question-text" class="text-base sm:text-xl font-semibold text-white leading-relaxed">
                         Se încarcă întrebarea...
                     </p>
+                    <p class="text-xs text-slate-500">Bifează variantele corecte (pot fi 0, una sau mai multe).</p>
                 </div>
 
-                <div id="quiz-options-container" class="space-y-3 pt-2"></div>
+                <div id="quiz-options-container" class="space-y-3 pt-1"></div>
+
+                <!-- Buton dedicat 0 răspunsuri corecte în Mod Exersare și Simulare Examen (sub ultima variantă, separat de „Nu știu”) -->
+                <div id="quiz-zero-option-wrap" class="pt-1">
+                    <button type="button" id="btn-zero-correct" role="checkbox" aria-checked="false" onclick="toggleZeroCorrect()" class="w-full group flex items-center gap-3.5 p-4 rounded-xl border border-dashed border-slate-700 bg-slate-950/70 hover:border-amber-500/50 hover:bg-slate-900 cursor-pointer transition-all select-none text-left">
+                        <div id="quiz-zero-box" class="w-7 h-7 rounded-lg border-2 border-slate-700 bg-slate-900 text-slate-400 group-hover:border-amber-500 flex items-center justify-center font-bold text-xs shrink-0 transition-colors">0</div>
+                        <div class="flex-1 text-sm sm:text-base text-slate-300 font-medium">Niciun răspuns corect (0 variante corecte)</div>
+                        <div class="shrink-0 text-lg hidden" id="quiz-zero-icon"></div>
+                    </button>
+                </div>
+
+                <!-- Feedback explicit după validarea unei grile cu 0 variante corecte -->
+                <div id="quiz-zero-feedback" class="hidden rounded-xl p-4 text-sm font-semibold flex items-start gap-2.5"></div>
 
                 <div id="quiz-explanation-box" class="hidden bg-slate-950 border border-amber-500/30 rounded-xl p-5 space-y-2 text-sm transition-all">
                     <div class="flex items-center gap-2 text-amber-400 font-bold uppercase tracking-wider text-xs">
@@ -449,39 +461,44 @@
                     <p id="quiz-explanation-text" class="text-slate-300 leading-relaxed italic"></p>
                 </div>
 
-                <div class="pt-4 flex flex-col sm:flex-row justify-between items-center gap-4 border-t border-slate-800/80">
-                    <span id="quiz-shortcuts-hint" class="text-xs text-slate-500 hidden sm:inline-block">
-                        <i class="fa-regular fa-keyboard mr-1"></i> <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">1-6</kbd> / <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">A-F</kbd>, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">N</kbd> Nu știu, <kbd class="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">Enter</kbd>
-                    </span>
-
+                <div class="pt-4 space-y-3 border-t border-slate-800/80">
                     <!-- Practice Mode Controls -->
-                    <div id="quiz-practice-actions" class="flex flex-col sm:flex-row items-center gap-2.5 w-full sm:w-auto">
-                        <button id="btn-dont-know" type="button" onclick="skipAsDontKnow()" class="w-full sm:w-auto px-5 py-3.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 transition-all flex items-center justify-center gap-2 text-sm">
+                    <div id="quiz-practice-actions" class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 w-full">
+                        <button id="btn-dont-know" type="button" onclick="requestDontKnow()" class="w-full sm:w-auto px-5 py-3.5 bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold rounded-xl border border-slate-700 transition-all flex items-center justify-center gap-2 text-sm">
                             <i class="fa-regular fa-eye"></i> Nu știu
                         </button>
-                        <button id="btn-submit-answer" onclick="submitCurrentAnswer()" class="w-full sm:w-auto px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-amber-500/20 flex items-center justify-center gap-2">
-                            Validează Răspunsul <i class="fa-solid fa-arrow-right"></i>
-                        </button>
-                        <button id="btn-next-question" onclick="nextQuestion()" class="hidden w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-emerald-500/20 flex items-center justify-center gap-2">
-                            Următoarea Întrebare <i class="fa-solid fa-chevron-right"></i>
-                        </button>
+                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:ml-auto">
+                            <button id="btn-submit-answer" type="button" onclick="submitCurrentAnswer()" class="w-full sm:w-auto px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-amber-500/20 flex items-center justify-center gap-2">
+                                Validează Răspunsul <i class="fa-solid fa-arrow-right"></i>
+                            </button>
+                            <button id="btn-next-question" type="button" onclick="nextQuestion()" class="hidden w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg hover:shadow-emerald-500/20 flex items-center justify-center gap-2">
+                                Următoarea Întrebare <i class="fa-solid fa-chevron-right"></i>
+                            </button>
+                        </div>
                     </div>
 
-                    <!-- Exam Mode Controls -->
-                    <div id="quiz-exam-actions" class="hidden flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
-                        <button id="btn-exam-prev" type="button" onclick="prevExamQuestion()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
-                            <i class="fa-solid fa-chevron-left"></i> Înapoi
+                    <!-- Exam Mode Controls („Nu știu” în stânga, separat de „0 răspunsuri corecte” de sub opțiuni) -->
+                    <div id="quiz-exam-actions" class="hidden flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 w-full">
+                        <button id="btn-exam-dont-know" type="button" onclick="toggleExamDontKnow()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center justify-center gap-1.5">
+                            <i class="fa-regular fa-circle-question"></i> <span>Nu știu</span>
                         </button>
-                        <button id="btn-exam-flag" type="button" onclick="toggleExamFlag()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-purple-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5">
-                            <i class="fa-regular fa-flag"></i> <span>Verifică</span>
-                        </button>
-                        <button id="btn-exam-next" type="button" onclick="nextExamQuestion()" class="px-5 py-3 bg-slate-800 hover:bg-slate-700 text-white font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
-                            Înainte <i class="fa-solid fa-chevron-right"></i>
-                        </button>
-                        <button id="btn-exam-finish" type="button" onclick="finishExamConfirm()" class="px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg text-sm flex items-center gap-1.5">
-                            <i class="fa-solid fa-paper-plane"></i> Predă examenul
-                        </button>
+                        <div class="flex flex-wrap items-center justify-end gap-2">
+                            <button id="btn-exam-prev" type="button" onclick="prevExamQuestion()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
+                                <i class="fa-solid fa-chevron-left"></i> Înapoi
+                            </button>
+                            <button id="btn-exam-flag" type="button" onclick="toggleExamFlag()" class="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-purple-300 font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5">
+                                <i class="fa-regular fa-flag"></i> <span>Verifică</span>
+                            </button>
+                            <button id="btn-exam-next" type="button" onclick="nextExamQuestion()" class="px-5 py-3 bg-slate-800 hover:bg-slate-700 text-white font-semibold rounded-xl border border-slate-700 transition-all text-sm flex items-center gap-1.5 disabled:opacity-40">
+                                Înainte <i class="fa-solid fa-chevron-right"></i>
+                            </button>
+                            <button id="btn-exam-finish" type="button" onclick="finishExamConfirm()" class="px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl transition-all shadow-lg text-sm flex items-center gap-1.5">
+                                <i class="fa-solid fa-paper-plane"></i> Predă examenul
+                            </button>
+                        </div>
                     </div>
+
+                    <div id="quiz-shortcuts-hint" class="text-xs text-slate-500 hidden sm:block text-center"></div>
                 </div>
             </div>
             </div>
@@ -584,6 +601,7 @@
                         <option value="NO_EXPLANATION">Fără explicație juridică</option>
                         <option value="HAS_DISLIKES">Cu dislike-uri (&gt; 0)</option>
                         <option value="BOOKMARKED">Marcate de mine (capcane)</option>
+                        <option value="DONT_KNOW">Marcate „Nu știu” (De revizuit)</option>
                     </select>
                     <select id="bank-sort-filter" onchange="renderQuestionsBank()" class="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-xs sm:text-sm text-slate-200 focus:ring-2 focus:ring-amber-500 outline-none">
                         <option value="DEFAULT">Sortare: Ordinea din bază</option>
@@ -1095,9 +1113,9 @@
                 <div class="space-y-3">
                     <div class="flex items-center justify-between">
                         <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                            Variante de Răspuns (1 - 6 variante) *
+                            Variante de Răspuns (2 - 6 variante) *
                         </label>
-                        <span class="text-xs text-amber-400 font-medium">Bifați opțiunile corecte</span>
+                        <span class="text-xs text-amber-400 font-medium">Bifați opțiunile corecte (0–6)</span>
                     </div>
 
                     <div id="modal-options-list" class="space-y-2.5"></div>
@@ -1132,6 +1150,31 @@
                     </button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Custom Confirmation Modal (Validează 0 răspunsuri / Nu știu / Predă examenul / Părăsește) -->
+    <div id="quiz-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="qcm-title" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[10050] flex items-start sm:items-center justify-center pt-16 sm:pt-4 p-4 hidden">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in">
+            <div class="p-5 sm:p-6 space-y-3">
+                <div class="flex items-start gap-3">
+                    <div id="qcm-icon" class="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 text-lg">
+                        <i class="fa-solid fa-circle-question"></i>
+                    </div>
+                    <div class="space-y-1 min-w-0">
+                        <h3 id="qcm-title" class="text-base sm:text-lg font-bold text-white leading-snug">Confirmare</h3>
+                        <p id="qcm-message" class="text-xs sm:text-sm text-slate-300 leading-relaxed"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="px-5 sm:px-6 py-4 bg-slate-950/80 border-t border-slate-800 flex items-center justify-between gap-3">
+                <button type="button" id="qcm-cancel-btn" onclick="closeQuizConfirmModal()" class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl border border-slate-700 text-sm transition-all">
+                    Anulează
+                </button>
+                <button type="button" id="qcm-confirm-btn" onclick="acceptQuizConfirmModal()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-sm shadow-lg transition-all">
+                    Confirmă
+                </button>
+            </div>
         </div>
     </div>
 
