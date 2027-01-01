@@ -52,6 +52,20 @@ export const QUIZ_SCHEMA = [
   last_active_at          BIGINT NOT NULL
 )`,
   `CREATE INDEX IF NOT EXISTS qz_users_last_active_idx ON qz_users (last_active_at DESC)`,
+  // backup-uri automate per zi activă / pre-modificare (max 7 per cont, restaurabile din Admin)
+  `CREATE TABLE IF NOT EXISTS qz_user_backups (
+  user_id     TEXT NOT NULL REFERENCES qz_users(id) ON DELETE CASCADE,
+  slot_key    TEXT NOT NULL,
+  day_key     TEXT NOT NULL,
+  reason      TEXT NOT NULL DEFAULT 'daily',
+  data        TEXT NOT NULL,
+  answers     INTEGER NOT NULL DEFAULT 0,
+  correct     INTEGER NOT NULL DEFAULT 0,
+  accuracy    INTEGER,
+  updated_at  BIGINT NOT NULL,
+  PRIMARY KEY (user_id, slot_key)
+)`,
+  `CREATE INDEX IF NOT EXISTS qz_user_backups_user_idx ON qz_user_backups (user_id, updated_at DESC)`,
 ];
 
 let schemaReady = false;
@@ -62,6 +76,7 @@ export async function ensureQuizSchema(db) {
          AND to_regclass('qz_proposals') IS NOT NULL
          AND to_regclass('qz_settings') IS NOT NULL
          AND to_regclass('qz_users') IS NOT NULL
+         AND to_regclass('qz_user_backups') IS NOT NULL
          AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'qz_questions' AND column_name = 'dislikes')) AS ok`
   );
   if (!row?.ok) for (const statement of QUIZ_SCHEMA) await db(statement);
