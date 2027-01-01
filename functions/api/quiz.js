@@ -197,6 +197,68 @@ async function actionUserLogout() {
   return json({ success: true }, 200, { 'Set-Cookie': clearUserCookie() });
 }
 
+function bucharestDayKey(now = Date.now()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest' }).format(new Date(now));
+  } catch {
+    return new Date(now).toISOString().slice(0, 10);
+  }
+}
+
+function summarizeUserDataStats(rawData) {
+  const parsed = normalizeUserData(rawData);
+  const subjectsObj = parsed.stats.subjects || {};
+  let answers = 0;
+  let correct = 0;
+  for (const st of Object.values(subjectsObj)) {
+    const sCount = Number(st?.s) || 0;
+    const cCount = Number(st?.c) || 0;
+    if (sCount <= 0) continue;
+    answers += sCount;
+    correct += cCount;
+  }
+  return {
+    parsed,
+    answers,
+    correct,
+    accuracy: answers ? Math.round((correct / answers) * 100) : null,
+  };
+}
+
+async function saveUserBackupSnapshot(db, userId, rawData, reason = 'daily', now = Date.now()) {
+  const { parsed, answers, correct, accuracy } = summarizeUserDataStats(rawData);
+  const hasAny = answers > 0 || (parsed.bookmarks?.length || 0) > 0 || (parsed.dontKnow?.length || 0) > 0;
+  if (!hasAny) return;
+
+  const dayKey = bucharestDayKey(now);
+  const slotKey = reason === 'daily' ? dayKey : `${dayKey}#${reason}#${now}`;
+  const serialized = JSON.stringify(parsed);
+
+  await db(
+    `INSERT INTO qz_user_backups (user_id, slot_key, day_key, reason, data, answers, correct, accuracy, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (user_id, slot_key) DO UPDATE SET
+       data = EXCLUDED.data,
+       answers = EXCLUDED.answers,
+       correct = EXCLUDED.correct,
+       accuracy = EXCLUDED.accuracy,
+       updated_at = EXCLUDED.updated_at`,
+    [userId, slotKey, dayKey, reason, serialized, answers, correct, accuracy, now]
+  );
+
+  await db(
+    `DELETE FROM qz_user_backups
+     WHERE user_id = $1
+       AND slot_key NOT IN (
+         SELECT slot_key FROM qz_user_backups
+         WHERE user_id = $1
+         ORDER BY updated_at DESC
+         LIMIT 7
+       )`,
+    [userId]
+  );
+}
+
 async function actionUserUpdateProfile(ctx) {
   const row = await requireUser(ctx);
   const series = (ctx.body.series !== undefined && ctx.body.series !== row.series) ? normalizeSeries(ctx.body.series) : row.series;
@@ -215,6 +277,8 @@ async function actionUserUpdateProfile(ctx) {
   }
 
   const now = Date.now();
+  await saveUserBackupSnapshot(ctx.db, row.id, safeParse(row.data), pinChanged ? 'pre_pin' : 'daily', now);
+
   const [updated] = await ctx.db(
     `UPDATE qz_users SET series = $2, pin_hash = $3, last_active_at = $4 WHERE id = $1
      RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
@@ -233,7 +297,9 @@ async function actionSaveUserState(ctx) {
   const cleanData = normalizeUserData(ctx.body.data);
   const serialized = JSON.stringify(cleanData);
   if (serialized.length > 900000) throw new HttpError(400, 'Datele de progres depășesc limita permisă.');
-  await ctx.db(`UPDATE qz_users SET data = $2, last_active_at = $3 WHERE id = $1`, [row.id, serialized, Date.now()]);
+  const now = Date.now();
+  await ctx.db(`UPDATE qz_users SET data = $2, last_active_at = $3 WHERE id = $1`, [row.id, serialized, now]);
+  await saveUserBackupSnapshot(ctx.db, row.id, cleanData, 'daily', now);
   return { success: true };
 }
 
@@ -246,6 +312,8 @@ async function actionUserResetStats(ctx) {
   nextData.bookmarks = currentData.bookmarks; // marcajele personale rămân intacte
   nextData.dontKnow = currentData.dontKnow || []; // lista „Nu știu” rămâne intactă
   const now = Date.now();
+
+  await saveUserBackupSnapshot(ctx.db, row.id, currentData, 'pre_reset', now);
 
   const backupJson = keepBackup ? JSON.stringify(currentData) : null;
   const backupExpiresAt = keepBackup ? now + BACKUP_TTL_MS : null;
@@ -520,13 +588,15 @@ async function actionAdminAnalytics(ctx) {
   const cutoff7d = now - 7 * dayMs;
   const cutoff30d = now - 30 * dayMs;
 
-  const [userRows, qRows, pCountRows, sRows] = await Promise.all([
+  const [userRows, qRows, pCountRows, sRows, bkCountRows] = await Promise.all([
     ctx.db(`SELECT id, username, series, data, reset_backup IS NOT NULL AS has_backup, reset_backup_expires_at, created_at, last_active_at
             FROM qz_users ORDER BY last_active_at DESC, username_lower ASC`),
     ctx.db(`SELECT subject, explanation, likes, dislikes FROM qz_questions`),
     ctx.db(`SELECT COUNT(*)::int AS n FROM qz_proposals`),
     ctx.db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
+    ctx.db(`SELECT user_id, COUNT(*)::int AS n FROM qz_user_backups GROUP BY user_id`),
   ]);
+  const backupCountMap = new Map(bkCountRows.map(r => [r.user_id, Number(r.n) || 0]));
 
   const catalog = normalizeCategories(safeParse(sRows[0]?.value));
   const subjectLabels = Object.fromEntries(catalog.map(c => [c.code, c.label]));
@@ -650,6 +720,7 @@ async function actionAdminAnalytics(ctx) {
       sessionsCount: sessionsArr.length,
       subjectsActive,
       backupExpiresAt: u.has_backup && expires > now ? expires : null,
+      dailyBackupCount: backupCountMap.get(u.id) || 0,
     });
   }
 
@@ -694,10 +765,82 @@ async function actionAdminResetUserPin(ctx) {
   await requireAdmin(ctx);
   const userId = requireId(ctx.body.userId, 'utilizator');
   const pin = requirePin(ctx.body.pin);
+  const [existing] = await ctx.db(`SELECT id, username, data FROM qz_users WHERE id = $1`, [userId]);
+  if (!existing) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  const now = Date.now();
+  await saveUserBackupSnapshot(ctx.db, userId, safeParse(existing.data), 'pre_pin', now);
+  // Sare nouă => pin_hash nou => amprenta sesiunii se schimbă => delogare instant pe TOATE dispozitivele
   const pinHash = await makePasswordRecord(ctx.secret, pin);
-  const rows = await ctx.db(`UPDATE qz_users SET pin_hash = $2 WHERE id = $1 RETURNING id, username`, [userId, pinHash]);
-  if (!rows.length) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
-  return { success: true, username: rows[0].username };
+  await ctx.db(`UPDATE qz_users SET pin_hash = $2 WHERE id = $1`, [userId, pinHash]);
+  return { success: true, username: existing.username, sessionsRevoked: true };
+}
+
+async function actionAdminListUserBackups(ctx) {
+  await requireAdmin(ctx);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const [userRow] = await ctx.db(
+    `SELECT id, username, series, data, last_active_at FROM qz_users WHERE id = $1`,
+    [userId]
+  );
+  if (!userRow) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  const rows = await ctx.db(
+    `SELECT slot_key, day_key, reason, answers, correct, accuracy, updated_at
+     FROM qz_user_backups
+     WHERE user_id = $1
+     ORDER BY updated_at DESC
+     LIMIT 7`,
+    [userId]
+  );
+  const cur = summarizeUserDataStats(safeParse(userRow.data));
+  return {
+    user: {
+      id: userRow.id,
+      username: userRow.username,
+      series: userRow.series,
+      lastActiveAt: Number(userRow.last_active_at) || 0,
+      currentAnswers: cur.answers,
+      currentCorrect: cur.correct,
+      currentAccuracy: cur.accuracy,
+    },
+    backups: rows.map(r => ({
+      slotKey: r.slot_key,
+      dayKey: r.day_key,
+      reason: r.reason || 'daily',
+      answers: Number(r.answers) || 0,
+      correct: Number(r.correct) || 0,
+      accuracy: r.accuracy !== null && r.accuracy !== undefined ? Number(r.accuracy) : null,
+      updatedAt: Number(r.updated_at) || 0,
+    })),
+  };
+}
+
+async function actionAdminRestoreDailyBackup(ctx) {
+  await requireAdmin(ctx);
+  const userId = requireId(ctx.body.userId, 'utilizator');
+  const slotKey = String(ctx.body.slotKey || '').trim();
+  if (!slotKey || slotKey.length > 80) throw new HttpError(400, 'Backup invalid.');
+  const [userRow] = await ctx.db(`SELECT id, username, data FROM qz_users WHERE id = $1`, [userId]);
+  if (!userRow) throw new HttpError(404, 'Utilizatorul nu a fost găsit.');
+  const [bk] = await ctx.db(
+    `SELECT slot_key, day_key, data, answers, correct, accuracy
+     FROM qz_user_backups WHERE user_id = $1 AND slot_key = $2`,
+    [userId, slotKey]
+  );
+  if (!bk) throw new HttpError(404, 'Backup-ul selectat nu mai există.');
+  const now = Date.now();
+  await saveUserBackupSnapshot(ctx.db, userId, safeParse(userRow.data), 'pre_restore', now);
+  const restored = normalizeUserData(safeParse(bk.data));
+  await ctx.db(
+    `UPDATE qz_users SET data = $2, reset_backup = NULL, reset_backup_expires_at = NULL WHERE id = $1`,
+    [userId, JSON.stringify(restored)]
+  );
+  return {
+    success: true,
+    username: userRow.username,
+    dayKey: bk.day_key,
+    answers: Number(bk.answers) || 0,
+    accuracy: bk.accuracy !== null && bk.accuracy !== undefined ? Number(bk.accuracy) : null,
+  };
 }
 
 async function actionAdminResetUserStats(ctx) {
@@ -713,6 +856,9 @@ async function actionAdminResetUserStats(ctx) {
   nextData.bookmarks = currentData.bookmarks;
   nextData.dontKnow = currentData.dontKnow || [];
   const now = Date.now();
+
+  await saveUserBackupSnapshot(ctx.db, userId, currentData, 'pre_reset', now);
+
   const backupJson = keepBackup ? JSON.stringify(currentData) : null;
   const backupExpiresAt = keepBackup ? now + BACKUP_TTL_MS : null;
 
@@ -970,6 +1116,8 @@ const ACTIONS = {
   userBenchmarks: actionUserBenchmarks,
   adminAnalytics: actionAdminAnalytics,
   adminResetUserPin: actionAdminResetUserPin,
+  adminListUserBackups: actionAdminListUserBackups,
+  adminRestoreDailyBackup: actionAdminRestoreDailyBackup,
   adminResetUserStats: actionAdminResetUserStats,
   adminRestoreUserStats: actionAdminRestoreUserStats,
   adminDeleteUser: actionAdminDeleteUser,
