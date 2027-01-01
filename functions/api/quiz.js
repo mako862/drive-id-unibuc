@@ -244,6 +244,7 @@ async function actionUserResetStats(ctx) {
   const currentData = normalizeUserData(safeParse(row.data));
   const nextData = emptyUserData();
   nextData.bookmarks = currentData.bookmarks; // marcajele personale rămân intacte
+  nextData.dontKnow = currentData.dontKnow || []; // lista „Nu știu” rămâne intactă
   const now = Date.now();
 
   const backupJson = keepBackup ? JSON.stringify(currentData) : null;
@@ -273,8 +274,9 @@ async function actionUserRestoreStats(ctx) {
   }
   const restored = normalizeUserData(safeParse(fresh.reset_backup));
   const current = normalizeUserData(safeParse(fresh.data));
-  // Păstrăm și marcajele adăugate între timp
+  // Păstrăm și marcajele / lista „Nu știu” adăugate între timp
   restored.bookmarks = [...new Set([...restored.bookmarks, ...current.bookmarks])].slice(0, 5000);
+  restored.dontKnow = [...new Set([...(restored.dontKnow || []), ...(current.dontKnow || [])])].slice(0, 5000);
 
   const [updated] = await ctx.db(
     `UPDATE qz_users
@@ -522,6 +524,7 @@ async function actionAdminResetUserStats(ctx) {
   const currentData = normalizeUserData(safeParse(row.data));
   const nextData = emptyUserData();
   nextData.bookmarks = currentData.bookmarks;
+  nextData.dontKnow = currentData.dontKnow || [];
   const now = Date.now();
   const backupJson = keepBackup ? JSON.stringify(currentData) : null;
   const backupExpiresAt = keepBackup ? now + BACKUP_TTL_MS : null;
@@ -546,6 +549,7 @@ async function actionAdminRestoreUserStats(ctx) {
   const restored = normalizeUserData(safeParse(row.reset_backup));
   const current = normalizeUserData(safeParse(row.data));
   restored.bookmarks = [...new Set([...restored.bookmarks, ...current.bookmarks])].slice(0, 5000);
+  restored.dontKnow = [...new Set([...(restored.dontKnow || []), ...(current.dontKnow || [])])].slice(0, 5000);
   await ctx.db(
     `UPDATE qz_users SET data = $2, reset_backup = NULL, reset_backup_expires_at = NULL WHERE id = $1`,
     [userId, JSON.stringify(restored)]
