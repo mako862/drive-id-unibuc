@@ -4147,14 +4147,16 @@ function fmtShortRoDate(ts) {
                         } else if (act === 'userRegister' && data?.user) {
                             saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
                         } else if (act === 'userUpdateProfile' && data?.user) {
-                            const prev = loadSavedLocalAccount();
-                            const pinToKeep = reqBody.newPin ? reqBody.newPin : (prev?.username?.toLowerCase() === data.user.username.toLowerCase() ? prev.pin : '');
-                            saveLocalAccount(data.user.username, data.user.series, pinToKeep);
-                        } else if (act === 'bootstrap' && data?.user) {
-                            const prev = loadSavedLocalAccount();
-                            const pinToKeep = (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) ? prev.pin : '';
-                            saveLocalAccount(data.user.username, data.user.series, pinToKeep);
-                        } else if (act === 'adminAnalytics' && Array.isArray(data?.users)) {
+                          const prev = loadSavedLocalAccount();
+                          if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
+                              saveLocalAccount(data.user.username, data.user.series, reqBody.newPin || prev.pin);
+                          }
+                      } else if (act === 'bootstrap' && data?.user) {
+                          const prev = loadSavedLocalAccount();
+                          if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
+                              saveLocalAccount(data.user.username, data.user.series, prev.pin);
+                          }
+                      } else if (act === 'adminAnalytics' && Array.isArray(data?.users)) {
                             window._adminSecurityUsers = data.users;
                             setTimeout(() => renderAdminSecurityPanel(true), 60);
                             setTimeout(() => renderAdminSecurityPanel(false), 260);
