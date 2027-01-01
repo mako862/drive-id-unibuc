@@ -7,7 +7,7 @@ import { HttpError, json, handle, checkOrigin, requireId, sleep } from '../_lib/
 import {
   ensureQuizSchema, hmacHex, makePasswordRecord, checkPasswordRecord,
   sessionCookie, clearCookie, readCookie, COOKIE, SESSION_SECONDS,
-  USER_COOKIE, USER_SESSION_SECONDS, BACKUP_TTL_MS, userSessionCookie, clearUserCookie,
+  USER_COOKIE, USER_SESSION_SECONDS, USER_SHORT_SESSION_SECONDS, BACKUP_TTL_MS, userSessionCookie, clearUserCookie,
   normalizeQuestion, normalizeCategories, normalizeSubject, cleanNotes,
   normalizeUsername, normalizeSeries, requirePin, emptyUserData, normalizeUserData,
   newId, validId, toQuestion, toProposal,
@@ -105,10 +105,11 @@ async function userFingerprint(secret, pinHash) {
   return (await hmacHex(secret, `upv:${pinHash}`)).slice(0, 16);
 }
 
-async function newUserSessionCookie(ctx, userId, pinHash) {
+async function newUserSessionCookie(ctx, userId, pinHash, remember = true) {
   const pv = await userFingerprint(ctx.secret, pinHash);
-  const token = await signToken({ t: 'quiz_user', uid: userId, pv, exp: Math.floor(Date.now() / 1000) + USER_SESSION_SECONDS }, ctx.secret);
-  return userSessionCookie(token);
+  const ttl = remember ? USER_SESSION_SECONDS : USER_SHORT_SESSION_SECONDS;
+  const token = await signToken({ t: 'quiz_user', uid: userId, pv, rm: !!remember, exp: Math.floor(Date.now() / 1000) + ttl }, ctx.secret);
+  return userSessionCookie(token, ttl);
 }
 
 async function getCurrentUserRow(ctx) {
@@ -121,7 +122,9 @@ async function getCurrentUserRow(ctx) {
   );
   if (!row) return null;
   const current = await userFingerprint(ctx.secret, row.pin_hash);
-  return payload.pv === current ? row : null;
+  if (payload.pv !== current) return null;
+  row._remember = payload.rm !== false;
+  return row;
 }
 
 async function requireUser(ctx) {
@@ -167,7 +170,8 @@ async function actionUserRegister(ctx) {
      RETURNING id, username, series, pin_hash, data, reset_backup, reset_backup_expires_at, created_at, last_active_at`,
     [id, username, usernameLower, series, pinHash, serialized, now]
   );
-  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, id, pinHash) });
+  const remember = ctx.body.remember !== false;
+  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, id, pinHash, remember) });
 }
 
 async function actionUserLogin(ctx) {
@@ -190,7 +194,8 @@ async function actionUserLogin(ctx) {
     row.reset_backup = null;
     row.reset_backup_expires_at = null;
   }
-  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, row.id, row.pin_hash) });
+  const remember = ctx.body.remember === true;
+  return json({ user: formatClientUser(row, now) }, 200, { 'Set-Cookie': await newUserSessionCookie(ctx, row.id, row.pin_hash, remember) });
 }
 
 async function actionUserLogout() {
@@ -286,7 +291,7 @@ async function actionUserUpdateProfile(ctx) {
   );
   if (pinChanged) {
     return json({ success: true, user: formatClientUser(updated, now) }, 200, {
-      'Set-Cookie': await newUserSessionCookie(ctx, updated.id, updated.pin_hash),
+      'Set-Cookie': await newUserSessionCookie(ctx, updated.id, updated.pin_hash, row._remember),
     });
   }
   return { success: true, user: formatClientUser(updated, now) };
@@ -300,7 +305,9 @@ async function actionSaveUserState(ctx) {
   const now = Date.now();
   await ctx.db(`UPDATE qz_users SET data = $2, last_active_at = $3 WHERE id = $1`, [row.id, serialized, now]);
   await saveUserBackupSnapshot(ctx.db, row.id, cleanData, 'daily', now);
-  return { success: true };
+  return json({ success: true }, 200, {
+    'Set-Cookie': await newUserSessionCookie(ctx, row.id, row.pin_hash, row._remember),
+  });
 }
 
 async function actionUserResetStats(ctx) {
@@ -569,13 +576,19 @@ async function actionBootstrap(ctx) {
     });
   }
   const now = Date.now();
-  return {
+  const payload = {
     questions: qRows.map(toQuestion),
     proposals: pRows.map(toProposal),
     subjects,
     isAdmin: await sessionIsAdmin(ctx, fingerprint),
     user: userRow ? formatClientUser(userRow, now) : null,
   };
+  if (userRow) {
+    return json(payload, 200, {
+      'Set-Cookie': await newUserSessionCookie(ctx, userRow.id, userRow.pin_hash, userRow._remember),
+    });
+  }
+  return payload;
 }
 
 // ---------- analitică platformă & gestiune utilizatori (doar administrator) ----------
