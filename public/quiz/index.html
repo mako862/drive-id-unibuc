@@ -128,6 +128,31 @@
         #tab-quiz-active.quiz-sz-xs #quiz-zero-feedback { padding: .55rem; font-size: .7rem; }
         #tab-quiz-active.quiz-sz-xs #quiz-practice-actions button,
         #tab-quiz-active.quiz-sz-xs #quiz-exam-actions button { padding: .38rem .65rem; font-size: .72rem; }
+        /* ascunde butonul redundant de „Ecran complet” când ești deja în fullscreen */
+        #tab-quiz-active.quiz-fs #btn-fs { display: none; }
+        /* fullscreen portrait pe telefon: eliberează partea dreaptă și comprimă bara de sus */
+        @media (max-width: 640px) {
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-fs-controls { top: calc(max(.5rem, env(safe-area-inset-top)) + .32rem); right: calc(max(.75rem, env(safe-area-inset-right)) + .4rem); }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar { padding: .35rem .5rem; gap: .35rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(1) { width: 100%; flex-wrap: nowrap; gap: .3rem; padding-right: 6.25rem; min-width: 0; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(1) > button { padding: .22rem .42rem; flex-shrink: 0; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar .quiz-badges-wrap { flex: 1 1 0; width: auto; min-width: 0; flex-wrap: nowrap; gap: .25rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-subject-badge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .15rem .4rem; font-size: .65rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-sem-badge { padding: .15rem .35rem; font-size: .65rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(2) { width: 100%; flex: 1 1 100%; max-width: none; display: flex; align-items: center; gap: .5rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(2) > * + * { margin-top: 0; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(2) > div:first-child { order: 2; flex-shrink: 0; font-size: .68rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-progress-label { display: none; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(2) > div:last-child { order: 1; flex: 1; height: .45rem; padding: 1px; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-progress-fill { padding: 0; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(3) { width: 100%; justify-content: space-between; flex-wrap: nowrap; gap: .35rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-practice-scores,
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-exam-timer-wrap { gap: .25rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-practice-scores > div,
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) #quiz-exam-timer-wrap > div { padding: .15rem .45rem; font-size: .72rem; gap: .25rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .quiz-topbar > div:nth-child(3) > div:last-child button { padding: .18rem .32rem; }
+            #tab-quiz-active.quiz-fs:not(.quiz-fs-rotate) .fs-hide-label { display: none; }
+        }
     </style>
 </head>
 <body class="h-full flex flex-col font-sans bg-slate-950 text-slate-100 antialiased selection:bg-amber-500 selection:text-slate-950 overflow-x-hidden">
@@ -415,11 +440,11 @@
             <div id="quiz-scroll" class="space-y-5">
             <div class="quiz-topbar bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
             <div class="flex items-center w-full md:w-auto justify-start flex-wrap gap-2">
-                    <button onclick="confirmExitQuiz()" class="text-slate-400 hover:text-red-400 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5">
-                        <i class="fa-solid fa-xmark text-sm"></i> Părăsește
+                    <button onclick="confirmExitQuiz()" title="Părăsește" aria-label="Părăsește" class="text-slate-400 hover:text-red-400 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5">
+                        <i class="fa-solid fa-xmark text-sm"></i> <span class="fs-hide-label">Părăsește</span>
                     </button>
-                    <button onclick="proposeCurrentQuizQuestion()" class="text-amber-300 hover:text-amber-200 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5" title="Propune o modificare pentru această întrebare">
-                        <i class="fa-solid fa-lightbulb text-amber-400 text-sm"></i> Propune modificare
+                    <button onclick="proposeCurrentQuizQuestion()" class="text-amber-300 hover:text-amber-200 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5" title="Propune o modificare pentru această întrebare" aria-label="Propune modificare">
+                        <i class="fa-solid fa-lightbulb text-amber-400 text-sm"></i> <span class="fs-hide-label">Propune modificare</span>
                     </button>
                     <div class="quiz-badges-wrap w-full sm:w-auto flex flex-wrap items-center gap-1.5 text-left">
                         <span id="quiz-subject-badge" class="px-2 sm:px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-wider leading-snug bg-amber-500/20 text-amber-400 border border-amber-500/30">TGD</span>
@@ -441,10 +466,10 @@
                     <!-- Practice mode score pills -->
                     <div id="quiz-practice-scores" class="flex items-center gap-2">
                         <div class="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                            <i class="fa-solid fa-check"></i> <span id="quiz-score-correct">0</span> Corecte
+                            <i class="fa-solid fa-check"></i> <span id="quiz-score-correct">0</span> <span class="fs-hide-label">Corecte</span>
                         </div>
                         <div class="bg-red-500/10 border border-red-500/30 text-red-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
-                            <i class="fa-solid fa-xmark"></i> <span id="quiz-score-wrong">0</span> Greșite
+                            <i class="fa-solid fa-xmark"></i> <span id="quiz-score-wrong">0</span> <span class="fs-hide-label">Greșite</span>
                         </div>
                     </div>
                     <!-- Exam mode timer & answered counter -->
@@ -453,7 +478,7 @@
                             <i class="fa-solid fa-stopwatch"></i> <span id="quiz-exam-clock">00:00</span>
                         </div>
                         <div class="bg-slate-800 border border-slate-700 text-slate-300 px-2.5 py-1.5 rounded-xl">
-                            Răspunse: <span id="quiz-exam-answered" class="text-white font-bold">0/0</span>
+                            <span class="fs-hide-label">Răspunse: </span><span id="quiz-exam-answered" class="text-white font-bold">0/0</span>
                         </div>
                     </div>
                     <div class="flex items-center gap-0.5 text-xs">
