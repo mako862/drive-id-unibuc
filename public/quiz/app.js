@@ -2004,6 +2004,8 @@ function showResults() {
 
     recordSession(quiz);
     syncUserStateNow();
+    window._benchCache = null;
+    maybeShowGuestSaveModal(quiz);
 
     const byId = new Map(quiz.questions.map(q => [q.id, q]));
     const missedEntries = quiz.history.filter(h => !h.correct);
@@ -3117,6 +3119,7 @@ function renderStats() {
     } else if (banner) {
         banner.classList.add('hidden');
     }
+    renderStatsBenchmarks();
 
     const totalAns = Object.values(s.subjects).reduce((a, b) => a + b.s, 0);
     const totalCor = Object.values(s.subjects).reduce((a, b) => a + b.c, 0);
@@ -3781,7 +3784,291 @@ window.cycleQuizTextSize = function () {
     applyQuizTextSize(next.id);
 };
 
-// =========================================================================
+// ---------- pop-up creare cont la finalul sesiunii ----------
+window.maybeShowGuestSaveModal = function (quiz) {
+    if (window.currentUser) return;
+    const sessionTotal = quiz?.questions?.length || 0;
+    if (sessionTotal < 3) return; // nu întrerupe teste abandonate după 1-2 întrebări
+
+    let localTotal = sessionTotal;
+    let localWrong = 0;
+    try {
+        if (typeof loadStats === 'function') {
+            const st = loadStats();
+            const sum = Object.values(st?.subjects || {}).reduce((a, b) => a + (Number(b?.s) || 0), 0);
+            if (sum > localTotal) localTotal = sum;
+            localWrong = Object.values(st?.questions || {}).filter(e => (Number(e?.w) || 0) > 0).length;
+        }
+    } catch { }
+
+    const summaryEl = document.getElementById('guest-save-summary');
+    if (summaryEl) {
+        const wrongPart = localWrong > 0 ? ` (inclusiv <strong class="text-red-300">${localWrong} greșite</strong> de revizuit)` : '';
+        summaryEl.innerHTML = `Ai strâns deja <strong class="text-white">${localTotal} grile rezolvate</strong> pe acest dispozitiv${wrongPart}. Fără cont, progresul se pierde dacă schimbi telefonul sau cureți datele browserului.`;
+    }
+
+    setTimeout(() => {
+        if (window.currentUser) return;
+        const modal = document.getElementById('guest-save-modal');
+        if (modal) modal.classList.remove('hidden');
+    }, 450);
+};
+
+window.closeGuestSaveModal = function () {
+    const modal = document.getElementById('guest-save-modal');
+    if (modal) modal.classList.add('hidden');
+};
+
+window.guestSaveGoAuth = function (tab) {
+    closeGuestSaveModal();
+    if (typeof openUserAuthModal === 'function') openUserAuthModal(tab || 'register');
+};
+
+// ---------- statistici comparative pe serie & toate seriile (anonime) ----------
+window._benchCache = null;
+window._benchScope = 'series';
+
+function benchEsc(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function benchDiffBadge(mine, ref) {
+    if (mine === null || mine === undefined || ref === null || ref === undefined) return '';
+    const d = mine - ref;
+    if (d === 0) return '<span class="text-[10px] text-slate-400 ml-1">(=)</span>';
+    const cls = d > 0 ? 'text-emerald-400' : 'text-red-400';
+    return `<span class="text-[10px] font-bold ${cls} ml-1">(${d > 0 ? '+' : ''}${d}%)</span>`;
+}
+
+window.setBenchLeaderboardScope = function (scope) {
+    window._benchScope = scope === 'all' ? 'all' : 'series';
+    if (window._benchCache?.data) drawStatsBenchmarks(window._benchCache.data);
+};
+
+window.refreshStatsBenchmarks = function () {
+    window._benchCache = null;
+    renderStatsBenchmarks(true);
+};
+
+window.renderStatsBenchmarks = async function (force = false) {
+    const box = document.getElementById('stats-benchmarks');
+    if (!box) return;
+
+    // Utilizator fără cont: previzualizare blocată + CTA creare cont
+    if (!window.currentUser) {
+        box.innerHTML = `
+        <div class="bg-slate-950 border border-amber-500/30 rounded-2xl p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                        <i class="fa-solid fa-ranking-star text-amber-400"></i> Comparație cu seria ta &amp; toate seriile
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">100% anonim — apar doar coduri de cont (ex. <span class="font-mono text-amber-300">Cont #4821</span>), niciodată numele reale.</p>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
+                    <i class="fa-solid fa-lock mr-1"></i> Necesită cont
+                </span>
+            </div>
+
+            <div class="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-900/70 p-4">
+                <div class="blur-[4px] select-none pointer-events-none opacity-60 space-y-3">
+                    <div class="grid grid-cols-3 gap-2">
+                        <div class="bg-slate-950 rounded-xl p-3"><div class="text-[10px] text-slate-400">Locul tău în serie</div><div class="text-lg font-bold text-amber-400">#4 / 19</div></div>
+                        <div class="bg-slate-950 rounded-xl p-3"><div class="text-[10px] text-slate-400">Media seriei</div><div class="text-lg font-bold text-emerald-400">74%</div></div>
+                        <div class="bg-slate-950 rounded-xl p-3"><div class="text-[10px] text-slate-400">Toate seriile</div><div class="text-lg font-bold text-sky-400">71%</div></div>
+                    </div>
+                    <div class="space-y-1.5 text-xs">
+                        <div class="flex justify-between bg-slate-950 px-3 py-2 rounded-lg"><span>Seria 104 · 22 conturi</span><span>76%</span></div>
+                        <div class="flex justify-between bg-slate-950 px-3 py-2 rounded-lg"><span>Seria 101 · 18 conturi</span><span>73%</span></div>
+                        <div class="flex justify-between bg-slate-950 px-3 py-2 rounded-lg"><span>Seria 107 · 15 conturi</span><span>69%</span></div>
+                    </div>
+                </div>
+                <div class="absolute inset-0 flex flex-col items-center justify-center text-center p-4 bg-slate-950/55">
+                    <p class="text-xs sm:text-sm font-bold text-white">Deblochează statisticile comparative pe serie și pe toate seriile</p>
+                    <p class="text-[11px] text-emerald-300 mt-1">Fără email, fără număr de telefon · durează 10 secunde</p>
+                    <div class="flex flex-wrap justify-center gap-2 mt-3">
+                        <button type="button" onclick="openUserAuthModal('register')" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition-all">
+                            <i class="fa-solid fa-user-plus mr-1"></i> Creează cont rapid
+                        </button>
+                        <button type="button" onclick="openUserAuthModal('login')" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl text-xs border border-slate-700 transition-all">
+                            Am deja cont
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+        return;
+    }
+
+    const uid = window.currentUser.id;
+    if (!force && window._benchCache && window._benchCache.uid === uid && (Date.now() - window._benchCache.ts) < 30000) {
+        drawStatsBenchmarks(window._benchCache.data);
+        return;
+    }
+
+    box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+        <i class="fa-solid fa-spinner fa-spin mr-1.5 text-amber-400"></i> Se încarcă statisticile comparative pe serii...
+    </div>`;
+
+    try {
+        const res = await fetch('/api/quiz', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'userBenchmarks' }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Eroare la încărcarea comparațiilor.');
+        window._benchCache = { uid, ts: Date.now(), data };
+        drawStatsBenchmarks(data);
+    } catch (err) {
+        box.innerHTML = `<div class="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-xs text-slate-400 flex items-center justify-between gap-3">
+            <span>Nu s-au putut încărca statisticile comparative (${benchEsc(err.message)}).</span>
+            <button type="button" onclick="refreshStatsBenchmarks()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg font-semibold shrink-0">Reîncearcă</button>
+        </div>`;
+    }
+};
+
+function drawStatsBenchmarks(d) {
+    const box = document.getElementById('stats-benchmarks');
+    if (!box || !d) return;
+
+    const me = d.me || {};
+    const ov = d.overall || {};
+    const scope = window._benchScope === 'all' ? 'all' : 'series';
+    const lb = scope === 'all' ? (d.leaderboardAll || []) : (d.leaderboardSeries || []);
+
+    const seriesRows = (d.bySeries || []).map(s => `
+        <tr class="border-t border-slate-800/80 ${s.isMine ? 'bg-amber-500/10' : ''}">
+            <td class="py-2 px-3 font-semibold ${s.isMine ? 'text-amber-300' : 'text-slate-200'} whitespace-nowrap">
+                ${benchEsc(s.series)} ${s.isMine ? '<span class="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">Seria ta</span>' : ''}
+            </td>
+            <td class="py-2 px-3 text-right text-slate-300">${s.users} <span class="text-[10px] text-slate-500">(${s.activeUsers} activi)</span></td>
+            <td class="py-2 px-3 text-right text-slate-300 font-mono">${s.answers}</td>
+            <td class="py-2 px-3 text-right text-slate-400 font-mono">${s.avgAnswers}</td>
+            <td class="py-2 px-3 text-right font-bold ${s.accuracy !== null ? 'text-emerald-400' : 'text-slate-500'}">${s.accuracy !== null ? s.accuracy + '%' : '—'}</td>
+        </tr>`).join('');
+
+    const lbRows = lb.length
+        ? lb.map(r => `
+            <tr class="border-t border-slate-800/80 ${r.isMe ? 'bg-emerald-500/10' : ''}">
+                <td class="py-2 px-3 font-mono font-bold ${r.rank <= 3 ? 'text-amber-400' : 'text-slate-400'}">#${r.rank}</td>
+                <td class="py-2 px-3 font-mono text-xs ${r.isMe ? 'text-emerald-300 font-bold' : 'text-slate-200'} whitespace-nowrap">
+                    ${benchEsc(r.anonTag)} ${r.isMe ? '<span class="ml-1 px-1.5 py-0.5 text-[10px] font-sans rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">Tu</span>' : ''}
+                </td>
+                ${scope === 'all' ? `<td class="py-2 px-3 text-slate-400 whitespace-nowrap">${benchEsc(r.series)}</td>` : ''}
+                <td class="py-2 px-3 text-right font-mono text-slate-300">${r.correct} <span class="text-slate-500">/ ${r.answers}</span></td>
+                <td class="py-2 px-3 text-right font-bold text-emerald-400">${r.accuracy !== null ? r.accuracy + '%' : '—'}</td>
+            </tr>`).join('')
+        : `<tr><td colspan="${scope === 'all' ? 5 : 4}" class="py-4 text-center text-slate-500 text-xs">Încă nu există grile rezolvate în acest clasament.</td></tr>`;
+
+    const subjRows = (d.bySubject || []).map(s => `
+        <tr class="border-t border-slate-800/80">
+            <td class="py-2 px-3 text-slate-200 font-medium">${benchEsc(s.label)}</td>
+            <td class="py-2 px-3 text-right whitespace-nowrap ${s.myAccuracy !== null ? 'text-white font-bold' : 'text-slate-500'}">
+                ${s.myAccuracy !== null ? s.myAccuracy + '%' + benchDiffBadge(s.myAccuracy, s.seriesAccuracy) : '—'}
+            </td>
+            <td class="py-2 px-3 text-right text-amber-300 whitespace-nowrap">${s.seriesAccuracy !== null ? s.seriesAccuracy + '%' : '—'}</td>
+            <td class="py-2 px-3 text-right text-sky-300 whitespace-nowrap">${s.allAccuracy !== null ? s.allAccuracy + '%' : '—'}</td>
+        </tr>`).join('');
+
+    box.innerHTML = `
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-ranking-star text-amber-400"></i> Comparație cu seria ta &amp; toate seriile
+                </h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">Anonimizat: codul tău este <span class="font-mono text-emerald-300 font-semibold">${benchEsc(me.anonTag)}</span> (numele reale nu sunt afișate niciodată).</p>
+            </div>
+            <button type="button" onclick="refreshStatsBenchmarks()" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold border border-slate-700 transition-all">
+                <i class="fa-solid fa-rotate mr-1"></i> Actualizează
+            </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+                <div class="text-[11px] text-slate-400">Poziția ta · ${benchEsc(me.series)}</div>
+                <div class="text-lg font-bold text-amber-400 mt-0.5">${me.rankInSeries ? `#${me.rankInSeries} <span class="text-xs font-normal text-slate-400">din ${me.seriesActiveCount} activi</span>` : '—'}</div>
+                <div class="text-[11px] text-slate-400 mt-1">Tu: <strong class="text-white">${me.accuracy !== null ? me.accuracy + '%' : '—'}</strong> · Serie: <strong class="text-amber-300">${ov.mySeriesAccuracy !== null ? ov.mySeriesAccuracy + '%' : '—'}</strong>${benchDiffBadge(me.accuracy, ov.mySeriesAccuracy)}</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+                <div class="text-[11px] text-slate-400">Poziția ta · Toate seriile</div>
+                <div class="text-lg font-bold text-sky-400 mt-0.5">${me.rankOverall ? `#${me.rankOverall} <span class="text-xs font-normal text-slate-400">din ${me.overallActiveCount} activi</span>` : '—'}</div>
+                <div class="text-[11px] text-slate-400 mt-1">Tu: <strong class="text-white">${me.accuracy !== null ? me.accuracy + '%' : '—'}</strong> · General: <strong class="text-sky-300">${ov.accuracy !== null ? ov.accuracy + '%' : '—'}</strong>${benchDiffBadge(me.accuracy, ov.accuracy)}</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
+                <div class="text-[11px] text-slate-400">Activitate totală platformă</div>
+                <div class="text-lg font-bold text-emerald-400 mt-0.5">${ov.totalAnswers || 0} <span class="text-xs font-normal text-slate-400">grile</span></div>
+                <div class="text-[11px] text-slate-400 mt-1">${ov.totalUsers || 0} conturi (${ov.activeUsers || 0} active)</div>
+            </div>
+        </div>
+
+        <div class="space-y-2">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">Comparație pe toate seriile</h4>
+            <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
+                <table class="w-full text-xs text-left">
+                    <thead class="text-[11px] text-slate-400 bg-slate-900">
+                        <tr>
+                            <th class="py-2 px-3">Serie</th>
+                            <th class="py-2 px-3 text-right">Conturi</th>
+                            <th class="py-2 px-3 text-right">Grile</th>
+                            <th class="py-2 px-3 text-right">Medie/cont</th>
+                            <th class="py-2 px-3 text-right">Acuratețe</th>
+                        </tr>
+                    </thead>
+                    <tbody>${seriesRows}</tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">Clasament anonim (coduri de cont)</h4>
+                <div class="inline-flex bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                    <button type="button" onclick="setBenchLeaderboardScope('series')" class="px-2.5 py-1 rounded-md font-semibold transition-all ${scope === 'series' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}">${benchEsc(me.series)}</button>
+                    <button type="button" onclick="setBenchLeaderboardScope('all')" class="px-2.5 py-1 rounded-md font-semibold transition-all ${scope === 'all' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}">Toate seriile</button>
+                </div>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
+                <table class="w-full text-xs text-left">
+                    <thead class="text-[11px] text-slate-400 bg-slate-900">
+                        <tr>
+                            <th class="py-2 px-3">#</th>
+                            <th class="py-2 px-3">Cont</th>
+                            ${scope === 'all' ? '<th class="py-2 px-3">Serie</th>' : ''}
+                            <th class="py-2 px-3 text-right">Corecte / Total</th>
+                            <th class="py-2 px-3 text-right">Acuratețe</th>
+                        </tr>
+                    </thead>
+                    <tbody>${lbRows}</tbody>
+                </table>
+            </div>
+            <p class="text-[11px] text-slate-500">Ordonat după grile corecte (Top 15 + poziția ta). Se afișează exclusiv codul anonim al contului.</p>
+        </div>
+
+        ${subjRows ? `
+        <div class="space-y-2">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400">Acuratețe pe materii (Tu vs. Serie vs. Toate seriile)</h4>
+            <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/50">
+                <table class="w-full text-xs text-left">
+                    <thead class="text-[11px] text-slate-400 bg-slate-900">
+                        <tr>
+                            <th class="py-2 px-3">Materie</th>
+                            <th class="py-2 px-3 text-right">Tu (vs. serie)</th>
+                            <th class="py-2 px-3 text-right">Seria ta</th>
+                            <th class="py-2 px-3 text-right">Toate seriile</th>
+                        </tr>
+                    </thead>
+                    <tbody>${subjRows}</tbody>
+                </table>
+            </div>
+        </div>` : ''}
+    </div>`;
+}
+
 // 14. UTILITARE & PORNIRE
 // =========================================================================
 function shuffleArray(array) {
