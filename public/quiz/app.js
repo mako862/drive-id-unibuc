@@ -4126,43 +4126,67 @@ function fmtShortRoDate(ts) {
     } catch { return new Date(ts).toLocaleString(); }
 }
 
-// Interceptare non-invazivă a răspunsurilor /api/quiz reușite (salvează local doar date confirmate de server)
+window.updateRememberHint = function (mode) {
+    const isReg = mode === 'register';
+    const cb = document.getElementById(isReg ? 'ureg-remember' : 'ulogin-remember');
+    const hint = document.getElementById(isReg ? 'ureg-remember-hint' : 'ulogin-remember-hint');
+    if (!cb || !hint) return;
+    if (cb.checked) {
+        hint.innerHTML = '<i class="fa-solid fa-check-circle text-emerald-400 mr-1"></i> Datele se salvează aici și vei fi deconectat automat doar după <strong>30 de zile</strong> de inactivitate (termenul se resetează la fiecare accesare).';
+    } else {
+        hint.innerHTML = '<i class="fa-regular fa-clock text-amber-400 mr-1"></i> Vei fi deconectat automat după <strong>12 ore</strong> de inactivitate (datele nu rămân salvate pe acest dispozitiv).';
+    }
+};
+
+// Interceptare non-invazivă /api/quiz: trimite bifa „remember” și salvează local doar când este bifată
 (function installQuizAccountAndAdminHook() {
     if (window._quizSecFetchHooked || typeof window.fetch !== 'function') return;
     window._quizSecFetchHooked = true;
     const origFetch = window.fetch.bind(window);
 
     window.fetch = async function (input, init) {
+        let reqBody = null;
+        let act = '';
+        const url = typeof input === 'string' ? input : (input?.url || '');
+
+        if (url.includes('/api/quiz') && typeof init?.body === 'string') {
+            try {
+                reqBody = JSON.parse(init.body);
+                act = reqBody?.action || '';
+                if (act === 'userLogin') {
+                    reqBody.remember = !!document.getElementById('ulogin-remember')?.checked;
+                    init = { ...init, body: JSON.stringify(reqBody) };
+                } else if (act === 'userRegister') {
+                    reqBody.remember = document.getElementById('ureg-remember')?.checked !== false;
+                    init = { ...init, body: JSON.stringify(reqBody) };
+                }
+            } catch { }
+        }
+
         const res = await origFetch(input, init);
         try {
-            const url = typeof input === 'string' ? input : (input?.url || '');
-            if (res.ok && url.includes('/api/quiz') && typeof init?.body === 'string') {
-                const reqBody = JSON.parse(init.body);
-                const act = reqBody?.action;
-                if (['userLogin', 'userRegister', 'userUpdateProfile', 'bootstrap', 'adminAnalytics'].includes(act)) {
-                    res.clone().json().then(data => {
-                        if (act === 'userLogin' && data?.user) {
-                            const rem = document.getElementById('ulogin-remember');
-                            if (!rem || rem.checked) saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
-                        } else if (act === 'userRegister' && data?.user) {
-                            saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
-                        } else if (act === 'userUpdateProfile' && data?.user) {
-                          const prev = loadSavedLocalAccount();
-                          if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
-                              saveLocalAccount(data.user.username, data.user.series, reqBody.newPin || prev.pin);
-                          }
-                      } else if (act === 'bootstrap' && data?.user) {
-                          const prev = loadSavedLocalAccount();
-                          if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
-                              saveLocalAccount(data.user.username, data.user.series, prev.pin);
-                          }
-                      } else if (act === 'adminAnalytics' && Array.isArray(data?.users)) {
-                            window._adminSecurityUsers = data.users;
-                            setTimeout(() => renderAdminSecurityPanel(true), 60);
-                            setTimeout(() => renderAdminSecurityPanel(false), 260);
+            if (res.ok && reqBody && ['userLogin', 'userRegister', 'userUpdateProfile', 'bootstrap', 'adminAnalytics'].includes(act)) {
+                res.clone().json().then(data => {
+                    if (act === 'userLogin' && data?.user) {
+                        if (reqBody.remember) saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
+                    } else if (act === 'userRegister' && data?.user) {
+                        if (reqBody.remember) saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
+                    } else if (act === 'userUpdateProfile' && data?.user) {
+                        const prev = loadSavedLocalAccount();
+                        if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
+                            saveLocalAccount(data.user.username, data.user.series, reqBody.newPin || prev.pin);
                         }
-                    }).catch(() => { });
-                }
+                    } else if (act === 'bootstrap' && data?.user) {
+                        const prev = loadSavedLocalAccount();
+                        if (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) {
+                            saveLocalAccount(data.user.username, data.user.series, prev.pin);
+                        }
+                    } else if (act === 'adminAnalytics' && Array.isArray(data?.users)) {
+                        window._adminSecurityUsers = data.users;
+                        setTimeout(() => renderAdminSecurityPanel(true), 60);
+                        setTimeout(() => renderAdminSecurityPanel(false), 260);
+                    }
+                }).catch(() => { });
             }
         } catch { }
         return res;
