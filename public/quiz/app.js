@@ -4069,6 +4069,489 @@ function drawStatsBenchmarks(d) {
     </div>`;
 }
 
+// =========================================================================
+// 13C. RECUPERARE LOCALĂ CONT / PIN (+ WHATSAPP) & SECURITATE ADMIN (7 BACKUP-URI)
+// =========================================================================
+const LAST_ACCT_KEY = 'quiz_last_account_v1';
+const ADMIN_WA_PHONE = '393923858832';
+window._adminSecurityUsers = [];
+window._adminSecQuery = '';
+
+function secEsc(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
+function loadSavedLocalAccount() {
+    try {
+        const raw = localStorage.getItem(LAST_ACCT_KEY);
+        if (!raw) return null;
+        const obj = JSON.parse(raw);
+        if (!obj || !obj.username) return null;
+        return {
+            username: String(obj.username),
+            series: String(obj.series || ''),
+            pin: /^\d{4}$/.test(String(obj.pin || '')) ? String(obj.pin) : '',
+            savedAt: Number(obj.savedAt) || 0,
+        };
+    } catch { return null; }
+}
+
+function saveLocalAccount(username, series, pin) {
+    if (!username) return;
+    const prev = loadSavedLocalAccount();
+    const sameUser = prev && prev.username.toLowerCase() === String(username).toLowerCase();
+    const cleanPin = /^\d{4}$/.test(String(pin || '')) ? String(pin) : (sameUser ? prev.pin : '');
+    const record = {
+        username: String(username),
+        series: String(series || (sameUser ? prev.series : '') || ''),
+        pin: cleanPin,
+        savedAt: Date.now(),
+    };
+    try { localStorage.setItem(LAST_ACCT_KEY, JSON.stringify(record)); } catch { }
+}
+
+function clearLocalAccount() {
+    try { localStorage.removeItem(LAST_ACCT_KEY); } catch { }
+}
+
+function fmtShortRoDate(ts) {
+    if (!ts) return '—';
+    try {
+        return new Intl.DateTimeFormat('ro-RO', {
+            day: '2-digit', month: '2-digit', year: 'numeric',
+            hour: '2-digit', minute: '2-digit',
+        }).format(new Date(ts));
+    } catch { return new Date(ts).toLocaleString(); }
+}
+
+// Interceptare non-invazivă a răspunsurilor /api/quiz reușite (salvează local doar date confirmate de server)
+(function installQuizAccountAndAdminHook() {
+    if (window._quizSecFetchHooked || typeof window.fetch !== 'function') return;
+    window._quizSecFetchHooked = true;
+    const origFetch = window.fetch.bind(window);
+
+    window.fetch = async function (input, init) {
+        const res = await origFetch(input, init);
+        try {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (res.ok && url.includes('/api/quiz') && typeof init?.body === 'string') {
+                const reqBody = JSON.parse(init.body);
+                const act = reqBody?.action;
+                if (['userLogin', 'userRegister', 'userUpdateProfile', 'bootstrap', 'adminAnalytics'].includes(act)) {
+                    res.clone().json().then(data => {
+                        if (act === 'userLogin' && data?.user) {
+                            const rem = document.getElementById('ulogin-remember');
+                            if (!rem || rem.checked) saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
+                        } else if (act === 'userRegister' && data?.user) {
+                            saveLocalAccount(data.user.username, data.user.series, reqBody.pin);
+                        } else if (act === 'userUpdateProfile' && data?.user) {
+                            const prev = loadSavedLocalAccount();
+                            const pinToKeep = reqBody.newPin ? reqBody.newPin : (prev?.username?.toLowerCase() === data.user.username.toLowerCase() ? prev.pin : '');
+                            saveLocalAccount(data.user.username, data.user.series, pinToKeep);
+                        } else if (act === 'bootstrap' && data?.user) {
+                            const prev = loadSavedLocalAccount();
+                            const pinToKeep = (prev && prev.username.toLowerCase() === data.user.username.toLowerCase()) ? prev.pin : '';
+                            saveLocalAccount(data.user.username, data.user.series, pinToKeep);
+                        } else if (act === 'adminAnalytics' && Array.isArray(data?.users)) {
+                            window._adminSecurityUsers = data.users;
+                            setTimeout(() => renderAdminSecurityPanel(true), 60);
+                            setTimeout(() => renderAdminSecurityPanel(false), 260);
+                        }
+                    }).catch(() => { });
+                }
+            }
+        } catch { }
+        return res;
+    };
+})();
+
+// ---------- Pop-up „Am uitat contul / PIN-ul” (local prima dată, WhatsApp abia după) ----------
+let _forgotPinVisible = false;
+let _forgotShowWa = false;
+
+window.openForgotAccountModal = function () {
+    const saved = loadSavedLocalAccount();
+    _forgotPinVisible = false;
+    _forgotShowWa = !saved; // dacă există date locale, WhatsApp stă ascuns inițial
+    renderForgotAccountModal();
+    document.getElementById('user-forgot-modal')?.classList.remove('hidden');
+};
+
+window.closeForgotAccountModal = function () {
+    document.getElementById('user-forgot-modal')?.classList.add('hidden');
+};
+
+window.toggleForgotPinVisibility = function () {
+    _forgotPinVisible = !_forgotPinVisible;
+    renderForgotAccountModal();
+};
+
+window.revealForgotWhatsAppSection = function () {
+    _forgotShowWa = true;
+    renderForgotAccountModal();
+};
+
+window.forgetLocalAccountNow = function () {
+    clearLocalAccount();
+    _forgotPinVisible = false;
+    _forgotShowWa = true;
+    renderForgotAccountModal();
+    if (typeof showToast === 'function') showToast('Datele salvate au fost șterse de pe acest dispozitiv.', 'info');
+};
+
+window.autofillAndLoginSavedAccount = function () {
+    const saved = loadSavedLocalAccount();
+    if (!saved) return;
+    const uEl = document.getElementById('ulogin-username');
+    const pEl = document.getElementById('ulogin-pin');
+    if (uEl) uEl.value = saved.username;
+    if (pEl) pEl.value = saved.pin || '';
+    closeForgotAccountModal();
+    if (saved.pin) {
+        const form = document.getElementById('user-login-form');
+        if (form?.requestSubmit) form.requestSubmit();
+        else document.getElementById('btn-ulogin-submit')?.click();
+    } else if (pEl) {
+        pEl.focus();
+        if (typeof showToast === 'function') showToast('Numele a fost completat. Introdu PIN-ul tău din 4 cifre.', 'info');
+    }
+};
+
+window.openWhatsAppPinReset = function () {
+    const uname = (document.getElementById('wa-reset-username')?.value || '').trim();
+    const series = (document.getElementById('wa-reset-series')?.value || '').trim();
+    if (!uname && !series) {
+        if (typeof showToast === 'function') showToast('Completează măcar numele de utilizator sau seria înainte de a trimite mesajul.', 'error');
+        return;
+    }
+    const text = [
+        'Bună! Am uitat PIN-ul contului de pe platforma de quiz și am nevoie să fie resetat.',
+        `Nume utilizator: ${uname || '(nu îmi mai amintesc)'}`,
+        `Seria: ${series || '(neselectată)'}`,
+    ].join('\n');
+    const url = `https://wa.me/${ADMIN_WA_PHONE}?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+};
+
+function buildSeriesOptionsHtml(selectedVal) {
+    const opts = ['Seria 101', 'Seria 102', 'Seria 103', 'Seria 104', 'Seria 105', 'Seria 106',
+        'Seria 107', 'Seria 108', 'Seria 109', 'Seria 110', 'Seria 111', 'Seria 112', 'Fără serie'];
+    return ['<option value="">Alege seria...</option>',
+        ...opts.map(s => `<option value="${secEsc(s)}"${selectedVal === s ? ' selected' : ''}>${secEsc(s)}</option>`)
+    ].join('');
+}
+
+function renderForgotAccountModal() {
+    const body = document.getElementById('user-forgot-body');
+    if (!body) return;
+    const saved = loadSavedLocalAccount();
+    const typedUser = (document.getElementById('ulogin-username')?.value || '').trim();
+    const prefillUser = typedUser || saved?.username || '';
+    const prefillSeries = saved?.series || '';
+
+    let localHtml = '';
+    if (saved) {
+        const pinDisplay = saved.pin
+            ? (_forgotPinVisible ? `<span class="font-mono text-amber-300 tracking-[0.25em] font-bold">${secEsc(saved.pin)}</span>` : '<span class="font-mono text-slate-300 tracking-[0.25em]">••••</span>')
+            : '<span class="text-slate-400 italic">nesalvat încă</span>';
+
+        localHtml = `
+        <div class="bg-slate-950 border border-emerald-500/35 rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                    <i class="fa-solid fa-mobile-screen-button"></i> Ultimul cont folosit pe acest dispozitiv
+                </span>
+                <span class="text-[10px] text-slate-500">${fmtShortRoDate(saved.savedAt)}</span>
+            </div>
+            <div class="space-y-1.5 text-xs">
+                <div class="flex justify-between gap-2"><span class="text-slate-400">Nume utilizator:</span><strong class="text-white">${secEsc(saved.username)}</strong></div>
+                <div class="flex justify-between gap-2"><span class="text-slate-400">Seria:</span><span class="text-slate-200">${secEsc(saved.series || '—')}</span></div>
+                <div class="flex justify-between items-center gap-2">
+                    <span class="text-slate-400">PIN:</span>
+                    <div class="flex items-center gap-2">
+                        ${pinDisplay}
+                        ${saved.pin ? `<button type="button" onclick="toggleForgotPinVisibility()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700">${_forgotPinVisible ? 'Ascunde' : 'Arată'}</button>` : ''}
+                    </div>
+                </div>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 pt-1">
+                <button type="button" onclick="autofillAndLoginSavedAccount()" class="flex-1 py-2.5 px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition-all">
+                    <i class="fa-solid fa-right-to-bracket mr-1"></i> ${saved.pin ? 'Completează și conectează-te' : 'Completează numele'}
+                </button>
+                <button type="button" onclick="forgetLocalAccountNow()" class="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold rounded-xl text-xs border border-slate-700 transition-all" title="Șterge datele salvate local">
+                    <i class="fa-solid fa-trash-can mr-1"></i> Șterge
+                </button>
+            </div>
+        </div>
+        ${!_forgotShowWa ? `
+        <div class="text-center pt-1">
+            <button type="button" onclick="revealForgotWhatsAppSection()" class="text-xs text-slate-400 hover:text-amber-300 underline underline-offset-2 transition-colors">
+                Nu este contul tău sau PIN-ul nu funcționează?
+            </button>
+        </div>` : ''}`;
+    } else {
+        localHtml = `
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 text-xs text-slate-300 space-y-1.5">
+            <div class="font-bold text-amber-300 flex items-center gap-1.5">
+                <i class="fa-solid fa-circle-info"></i> Niciun cont salvat în acest browser
+            </div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">Dacă ai folosit platforma pe alt telefon/laptop sau în alt browser (de ex. direct din WhatsApp vs. Chrome/Safari), verifică acolo mai întâi — datele pot fi deja salvate.</p>
+        </div>`;
+    }
+
+    const waHtml = _forgotShowWa ? `
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div>
+                <h4 class="text-xs font-bold text-white flex items-center gap-1.5">
+                    <i class="fa-brands fa-whatsapp text-emerald-400 text-sm"></i> Cere resetarea PIN-ului pe WhatsApp
+                </h4>
+                <p class="text-[11px] text-slate-400 mt-0.5">Completează datele tale și se va deschide mesajul gata pregătit către administrator. După conectare îți poți schimba PIN-ul singur din setările contului.</p>
+            </div>
+            <div class="space-y-2.5">
+                <div class="space-y-1">
+                    <label class="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Nume utilizator platformă</label>
+                    <input type="text" id="wa-reset-username" value="${secEsc(prefillUser)}" maxlength="40" placeholder="ex. Andrei / porecla aleasă" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:ring-2 focus:ring-emerald-500 outline-none">
+                </div>
+                <div class="space-y-1">
+                    <label class="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Seria</label>
+                    <select id="wa-reset-series" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:ring-2 focus:ring-emerald-500 outline-none">
+                        ${buildSeriesOptionsHtml(prefillSeries)}
+                    </select>
+                </div>
+                <button type="button" onclick="openWhatsAppPinReset()" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1.5">
+                    <i class="fa-brands fa-whatsapp text-base"></i> Deschide WhatsApp și cere resetare
+                </button>
+            </div>
+        </div>` : '';
+
+    body.innerHTML = localHtml + waHtml;
+}
+
+// ---------- Panou Admin: Delogare toate dispozitivele + PIN & Backup-uri (max 7) ----------
+window.setAdminSecSearch = function (val) {
+    window._adminSecQuery = String(val || '');
+    renderAdminSecurityPanel(true);
+};
+
+function renderAdminSecurityPanel(forceReplace = false) {
+    const host = document.getElementById('admin-analytics-content');
+    if (!host || !Array.isArray(window._adminSecurityUsers)) return;
+    const existing = document.getElementById('admin-security-panel');
+    if (existing && !forceReplace) return;
+    if (existing) existing.remove();
+
+    const q = window._adminSecQuery.trim().toLowerCase();
+    const list = window._adminSecurityUsers.filter(u =>
+        !q || String(u.username || '').toLowerCase().includes(q) || String(u.series || '').toLowerCase().includes(q)
+    );
+
+    const rowsHtml = list.length
+        ? list.map(u => {
+            const bkCount = Number(u.dailyBackupCount) || 0;
+            return `
+            <tr class="border-t border-slate-800/80">
+                <td class="py-2.5 px-3 font-semibold text-white whitespace-nowrap">${secEsc(u.username)}</td>
+                <td class="py-2.5 px-3 text-slate-300 whitespace-nowrap">${secEsc(u.series || '—')}</td>
+                <td class="py-2.5 px-3 text-right font-mono text-slate-300 whitespace-nowrap">${u.totalAnswers || 0} <span class="text-slate-500">(${u.accuracy !== null && u.accuracy !== undefined ? u.accuracy + '%' : '—'})</span></td>
+                <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                    <span class="px-2 py-0.5 rounded-md text-[11px] font-semibold ${bkCount > 0 ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-slate-800 text-slate-500'}">${bkCount} / 7</span>
+                </td>
+                <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                        <button type="button" onclick="openAdminBackupsModal('${secEsc(u.id)}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold transition-all">
+                            <i class="fa-solid fa-clock-rotate-left mr-1"></i> Backup-uri
+                        </button>
+                        <button type="button" onclick="openAdminForcePinModal('${secEsc(u.id)}')" class="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-[11px] font-semibold transition-all">
+                            <i class="fa-solid fa-user-shield mr-1"></i> Deloghează &amp; PIN
+                        </button>
+                    </div>
+                </td>
+            </tr>`;
+        }).join('')
+        : `<tr><td colspan="5" class="py-5 text-center text-xs text-slate-500">Niciun cont găsit pentru filtrul curent.</td></tr>`;
+
+    const card = document.createElement('div');
+    card.id = 'admin-security-panel';
+    card.className = 'bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-4';
+    card.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+                <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-shield-halved text-amber-400"></i> Securitate conturi &amp; Backup-uri automate (ultimele 7 zile active)
+                </h3>
+                <p class="text-xs text-slate-400 mt-0.5">Deloghează instant un cont de pe toate dispozitivele prin schimbarea PIN-ului sau restaurează oricare dintre ultimele 7 backup-uri (cu afișarea grilelor și a acurateței).</p>
+            </div>
+            <input type="search" value="${secEsc(window._adminSecQuery)}" oninput="setAdminSecSearch(this.value)" placeholder="Caută nume sau serie..." class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-2 focus:ring-amber-500 outline-none sm:w-56">
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/60">
+            <table class="w-full text-xs text-left">
+                <thead class="text-[11px] text-slate-400 bg-slate-950">
+                    <tr>
+                        <th class="py-2.5 px-3">Utilizator</th>
+                        <th class="py-2.5 px-3">Serie</th>
+                        <th class="py-2.5 px-3 text-right">Grile (Acuratețe)</th>
+                        <th class="py-2.5 px-3 text-right">Backup-uri</th>
+                        <th class="py-2.5 px-3 text-right">Acțiuni securitate</th>
+                    </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+            </table>
+        </div>`;
+    host.appendChild(card);
+}
+
+window.openAdminForcePinModal = function (userId) {
+    const u = window._adminSecurityUsers.find(x => x.id === userId);
+    if (!u) return;
+    document.getElementById('afp-user-id').value = u.id;
+    document.getElementById('afp-username').textContent = u.username;
+    document.getElementById('afp-series').textContent = u.series ? `(${u.series})` : '';
+    const pinEl = document.getElementById('afp-pin');
+    if (pinEl) pinEl.value = '';
+    document.getElementById('admin-force-pin-modal')?.classList.remove('hidden');
+    pinEl?.focus();
+};
+
+window.closeAdminForcePinModal = function () {
+    document.getElementById('admin-force-pin-modal')?.classList.add('hidden');
+};
+
+window.generateRandomAdminPin = function () {
+    const pin = String(Math.floor(1000 + Math.random() * 9000));
+    const el = document.getElementById('afp-pin');
+    if (el) el.value = pin;
+};
+
+window.submitAdminForcePin = async function (e) {
+    e.preventDefault();
+    const userId = document.getElementById('afp-user-id')?.value;
+    const pin = (document.getElementById('afp-pin')?.value || '').trim();
+    if (!/^\d{4}$/.test(pin)) {
+        if (typeof showToast === 'function') showToast('PIN-ul trebuie să aibă exact 4 cifre.', 'error');
+        return;
+    }
+    const btn = document.getElementById('btn-afp-submit');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/quiz', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'adminResetUserPin', userId, pin }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Nu s-a putut schimba PIN-ul.');
+        closeAdminForcePinModal();
+        if (typeof showToast === 'function') {
+            showToast(`PIN-ul pentru „${data.username}” a fost schimbat în ${pin} și toate dispozitivele au fost delogate.`, 'success');
+        }
+        if (typeof loadAdminAnalytics === 'function') loadAdminAnalytics();
+    } catch (err) {
+        if (typeof showToast === 'function') showToast(err.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
+
+function backupReasonBadge(reason) {
+    if (reason === 'pre_pin') return '<span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-semibold">Înainte de schimbare PIN</span>';
+    if (reason === 'pre_reset') return '<span class="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold">Înainte de reset</span>';
+    if (reason === 'pre_restore') return '<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-semibold">Înainte de restaurare</span>';
+    return '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">Sfârșit zi activă</span>';
+}
+
+window.openAdminBackupsModal = async function (userId) {
+    const modal = document.getElementById('admin-backups-modal');
+    const body = document.getElementById('admin-backups-body');
+    if (!modal || !body) return;
+    modal.classList.remove('hidden');
+    body.innerHTML = `<div class="py-6 text-center text-xs text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1.5 text-amber-400"></i> Se încarcă backup-urile...</div>`;
+
+    try {
+        const res = await fetch('/api/quiz', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'adminListUserBackups', userId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Eroare la citirea backup-urilor.');
+
+        const u = data.user;
+        const bks = data.backups || [];
+        const listHtml = bks.length
+            ? bks.map((b, idx) => `
+                <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-mono font-bold text-white text-xs">${secEsc(b.dayKey)}</span>
+                            ${backupReasonBadge(b.reason)}
+                            <span class="text-[10px] text-slate-500">${fmtShortRoDate(b.updatedAt)}</span>
+                        </div>
+                        <div class="text-xs text-slate-300">
+                            Total grile: <strong class="text-white font-mono">${b.answers}</strong>
+                            <span class="text-slate-500 mx-1">·</span>
+                            Corecte: <strong class="text-emerald-300 font-mono">${b.correct}</strong>
+                            <span class="text-slate-500 mx-1">·</span>
+                            Acuratețe: <strong class="${b.accuracy !== null ? 'text-amber-300' : 'text-slate-500'}">${b.accuracy !== null ? b.accuracy + '%' : '—'}</strong>
+                        </div>
+                    </div>
+                    <button type="button" onclick="confirmRestoreDailyBackup('${secEsc(u.id)}', ${idx})" class="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs transition-all shrink-0">
+                        <i class="fa-solid fa-rotate-left mr-1"></i> Restaurează
+                    </button>
+                </div>`).join('')
+            : `<div class="bg-slate-950 border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">Încă nu există backup-uri automate pentru acest cont (se creează automat la prima activitate după acest update).</div>`;
+
+        window._adminCurrentBackups = { user: u, backups: bks };
+        body.innerHTML = `
+            <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                    <div class="font-bold text-white">${secEsc(u.username)} <span class="text-slate-400 font-normal">(${secEsc(u.series || 'Fără serie')})</span></div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">Stare actuală: <strong class="text-white font-mono">${u.currentAnswers} grile</strong> · Acuratețe <strong class="text-emerald-300">${u.currentAccuracy !== null ? u.currentAccuracy + '%' : '—'}</strong></div>
+                </div>
+                <span class="text-[11px] text-slate-400">${bks.length} / 7 salvări</span>
+            </div>
+            <div class="space-y-2.5 max-h-96 overflow-y-auto pr-1">${listHtml}</div>
+            <p class="text-[11px] text-slate-500">Înainte de restaurare, starea actuală este salvată automat ca backup de siguranță („Înainte de restaurare”).</p>`;
+    } catch (err) {
+        body.innerHTML = `<div class="bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-xs text-red-300">${secEsc(err.message)}</div>`;
+    }
+};
+
+window.closeAdminBackupsModal = function () {
+    document.getElementById('admin-backups-modal')?.classList.add('hidden');
+};
+
+window.confirmRestoreDailyBackup = async function (userId, idx) {
+    const ctx = window._adminCurrentBackups;
+    const bk = ctx?.backups?.[idx];
+    if (!bk || ctx?.user?.id !== userId) return;
+    const ok = window.confirm(
+        `Restaurezi contul „${ctx.user.username}” la backup-ul din ${bk.dayKey} (${bk.answers} grile, acuratețe ${bk.accuracy !== null ? bk.accuracy + '%' : '—'})?`
+    );
+    if (!ok) return;
+
+    try {
+        const res = await fetch('/api/quiz', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'adminRestoreDailyBackup', userId, slotKey: bk.slotKey }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Restaurarea a eșuat.');
+        closeAdminBackupsModal();
+        if (typeof showToast === 'function') {
+            showToast(`Contul „${data.username}” a fost restaurat la ${data.dayKey} (${data.answers} grile, ${data.accuracy !== null ? data.accuracy + '%' : '—'}).`, 'success');
+        }
+        if (typeof loadAdminAnalytics === 'function') loadAdminAnalytics();
+    } catch (err) {
+        if (typeof showToast === 'function') showToast(err.message, 'error');
+    }
+};
+
 // 14. UTILITARE & PORNIRE
 // =========================================================================
 function shuffleArray(array) {
