@@ -864,7 +864,7 @@
                         </button>
                     </div>
                     <p id="ulogin-remember-hint" class="text-[11px] text-slate-400 leading-relaxed">
-                        <i class="fa-regular fa-clock text-amber-400 mr-1"></i> Vei fi deconectat automat după <strong>12 ore</strong> de inactivitate (datele nu rămân salvate pe acest dispozitiv).
+                        <i class="fa-regular fa-clock text-amber-400 mr-1"></i> Vei fi deconectat automat după <strong>12 ore</strong> de inactivitate (datele de conectare nu rămân salvate pe acest dispozitiv).
                     </p>
                 </div>
                 <button type="submit" id="btn-ulogin-submit" class="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-sm transition-all">
@@ -967,9 +967,10 @@
                     <button type="button" onclick="guestSaveGoAuth('login')" class="py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-xl text-xs border border-slate-700 transition-all">
                         Am deja cont
                     </button>
-                    <button type="button" onclick="closeGuestSaveModal()" class="py-2.5 bg-slate-950 hover:bg-slate-800 text-slate-400 font-semibold rounded-xl text-xs border border-slate-800 transition-all">
-                        Continuă fără cont
-                    </button>
+                    <button type="button" id="btn-guest-save-skip" onclick="closeGuestSaveModal()" class="py-2.5 px-2 bg-slate-950 hover:bg-slate-800 text-slate-400 font-semibold rounded-xl text-xs border border-slate-800 transition-all flex flex-col items-center justify-center leading-tight">
+                      <span>Continuă fără cont</span>
+                      <span id="guest-save-skip-note" class="hidden text-[10px] font-normal text-slate-500 mt-0.5">Nu vei mai fi întrebat niciodată</span>
+                  </button>
                 </div>
             </div>
         </div>
