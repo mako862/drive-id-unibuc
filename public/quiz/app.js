@@ -3706,6 +3706,7 @@ window.enterQuizFullscreen = async function () {
     if (fsIsTouch() && !fsWantedOrient) fsWantedOrient = 'landscape';
     if (fsIsTouch() && fsWantedOrient) await lockScreenOrientation(fsWantedOrient);
     else updateFsOrientation();
+    applyQuizTextSize();
 };
 
 window.exitQuizFullscreen = function () {
@@ -3714,6 +3715,7 @@ window.exitQuizFullscreen = function () {
     const el = fsEl();
     if (el) el.classList.remove('quiz-fs', 'quiz-fs-rotate');
     document.body.classList.remove('quiz-fs-open');
+    applyQuizTextSize();
     const toast = document.getElementById('toast-container');
     if (toast) document.body.prepend(toast);
     const qcm = document.getElementById('quiz-confirm-modal');
@@ -3742,6 +3744,43 @@ document.addEventListener('keydown', e => {
     if (fsOpen) exitQuizFullscreen();
 });
 
+const QUIZ_SIZE_KEY = 'quiz_text_size_v1';
+const QUIZ_FS_SIZE_KEY = 'quiz_fs_text_size_v1';
+const QUIZ_SIZES = [
+    { id: 'lg', label: 'Mari' },
+    { id: 'md', label: 'Medii' },
+    { id: 'sm', label: 'Mai mici' },
+    { id: 'xs', label: 'Mici' }
+];
+
+function getActiveQuizTextSize() {
+    const isMobileFs = fsOpen && fsIsTouch();
+    let saved = '';
+    try { saved = localStorage.getItem(isMobileFs ? QUIZ_FS_SIZE_KEY : QUIZ_SIZE_KEY) || ''; } catch { }
+    if (QUIZ_SIZES.some(s => s.id === saved)) return saved;
+    return isMobileFs ? 'sm' : 'lg';
+}
+
+function applyQuizTextSize(sizeId) {
+    const el = fsEl();
+    if (!el) return;
+    const active = QUIZ_SIZES.some(s => s.id === sizeId) ? sizeId : getActiveQuizTextSize();
+    el.classList.remove('quiz-sz-lg', 'quiz-sz-md', 'quiz-sz-sm', 'quiz-sz-xs');
+    el.classList.add(`quiz-sz-${active}`);
+    const lbl = document.getElementById('quiz-size-label');
+    const info = QUIZ_SIZES.find(s => s.id === active);
+    if (lbl && info) lbl.textContent = info.label;
+}
+
+window.cycleQuizTextSize = function () {
+    const current = getActiveQuizTextSize();
+    const idx = QUIZ_SIZES.findIndex(s => s.id === current);
+    const next = QUIZ_SIZES[(idx + 1) % QUIZ_SIZES.length];
+    const key = (fsOpen && fsIsTouch()) ? QUIZ_FS_SIZE_KEY : QUIZ_SIZE_KEY;
+    try { localStorage.setItem(key, next.id); } catch { }
+    applyQuizTextSize(next.id);
+};
+
 // =========================================================================
 // 14. UTILITARE & PORNIRE
 // =========================================================================
@@ -3759,6 +3798,7 @@ function escapeHtml(text) {
 
 window.addEventListener('DOMContentLoaded', () => {
     applySavedCfgPrefs();
+    applyQuizTextSize();
     applySubjectCatalog(DEFAULT_SUBJECT_CATALOG);
     fetchData();
 });
