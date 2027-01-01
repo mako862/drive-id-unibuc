@@ -80,6 +80,54 @@
         body.quiz-fs-open { overflow: hidden; }
         /* ecran vertical, dar ai ales „orizontal” și telefonul nu poate bloca orientarea: conținutul se rotește (stratul interior, nu elementul în ecran complet nativ) */
         #tab-quiz-active.quiz-fs.quiz-fs-rotate #quiz-fs-stage { inset: auto; top: 0; left: 100vw; left: 100dvw; width: 100vh; width: 100dvh; height: 100vw; height: 100dvw; transform: rotate(90deg); transform-origin: 0 0; }
+        #tab-quiz-active.quiz-fs .quiz-topbar .quiz-badges-wrap { width: auto; }
+        /* dimensiuni text quiz: Mari (implicit/lg), Medii (md), Mai mici (sm), Mici (xs) */
+        #tab-quiz-active.quiz-sz-md #question-card { padding: 1rem 1.25rem; }
+        #tab-quiz-active.quiz-sz-md #question-card > * + * { margin-top: 1rem; }
+        #tab-quiz-active.quiz-sz-md #quiz-question-text { font-size: .95rem; line-height: 1.5; }
+        #tab-quiz-active.quiz-sz-md #quiz-options-container > * + * { margin-top: .55rem; }
+        #tab-quiz-active.quiz-sz-md #quiz-options-container > div,
+        #tab-quiz-active.quiz-sz-md #btn-zero-correct { padding: .7rem .85rem; gap: .65rem; }
+        #tab-quiz-active.quiz-sz-md #quiz-options-container [id^="quiz-opt-letter-"],
+        #tab-quiz-active.quiz-sz-md #quiz-zero-box { width: 1.55rem; height: 1.55rem; font-size: .7rem; }
+        #tab-quiz-active.quiz-sz-md #quiz-options-container [id^="quiz-opt-text-"],
+        #tab-quiz-active.quiz-sz-md #btn-zero-correct > div:nth-child(2) { font-size: .86rem; line-height: 1.45; }
+        #tab-quiz-active.quiz-sz-md #quiz-explanation-box,
+        #tab-quiz-active.quiz-sz-md #quiz-zero-feedback { padding: .85rem; font-size: .84rem; }
+        #tab-quiz-active.quiz-sz-md #quiz-practice-actions button,
+        #tab-quiz-active.quiz-sz-md #quiz-exam-actions button { padding: .6rem 1rem; font-size: .84rem; }
+
+        #tab-quiz-active.quiz-sz-sm #question-card { padding: .75rem 1rem; }
+        #tab-quiz-active.quiz-sz-sm #question-card > * + * { margin-top: .7rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-question-text { font-size: .85rem; line-height: 1.45; }
+        #tab-quiz-active.quiz-sz-sm #question-card > div:first-child p:nth-child(2) { font-size: .68rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-options-container > * + * { margin-top: .4rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-options-container > div,
+        #tab-quiz-active.quiz-sz-sm #btn-zero-correct { padding: .5rem .7rem; gap: .55rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-options-container [id^="quiz-opt-letter-"],
+        #tab-quiz-active.quiz-sz-sm #quiz-zero-box { width: 1.35rem; height: 1.35rem; font-size: .68rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-options-container [id^="quiz-opt-text-"],
+        #tab-quiz-active.quiz-sz-sm #btn-zero-correct > div:nth-child(2) { font-size: .78rem; line-height: 1.4; }
+        #tab-quiz-active.quiz-sz-sm #quiz-explanation-box,
+        #tab-quiz-active.quiz-sz-sm #quiz-zero-feedback { padding: .7rem; font-size: .76rem; }
+        #tab-quiz-active.quiz-sz-sm #quiz-practice-actions button,
+        #tab-quiz-active.quiz-sz-sm #quiz-exam-actions button { padding: .48rem .8rem; font-size: .78rem; }
+
+        #tab-quiz-active.quiz-sz-xs #question-card { padding: .6rem .75rem; }
+        #tab-quiz-active.quiz-sz-xs #question-card > * + * { margin-top: .5rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-question-text { font-size: .76rem; line-height: 1.38; }
+        #tab-quiz-active.quiz-sz-xs #question-card > div:first-child p:nth-child(2) { font-size: .64rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-options-container > * + * { margin-top: .3rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-options-container > div,
+        #tab-quiz-active.quiz-sz-xs #btn-zero-correct { padding: .38rem .55rem; gap: .45rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-options-container [id^="quiz-opt-letter-"],
+        #tab-quiz-active.quiz-sz-xs #quiz-zero-box { width: 1.2rem; height: 1.2rem; font-size: .64rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-options-container [id^="quiz-opt-text-"],
+        #tab-quiz-active.quiz-sz-xs #btn-zero-correct > div:nth-child(2) { font-size: .71rem; line-height: 1.35; }
+        #tab-quiz-active.quiz-sz-xs #quiz-explanation-box,
+        #tab-quiz-active.quiz-sz-xs #quiz-zero-feedback { padding: .55rem; font-size: .7rem; }
+        #tab-quiz-active.quiz-sz-xs #quiz-practice-actions button,
+        #tab-quiz-active.quiz-sz-xs #quiz-exam-actions button { padding: .38rem .65rem; font-size: .72rem; }
     </style>
 </head>
 <body class="h-full flex flex-col font-sans bg-slate-950 text-slate-100 antialiased selection:bg-amber-500 selection:text-slate-950 overflow-x-hidden">
@@ -366,16 +414,16 @@
             </div>
             <div id="quiz-scroll" class="space-y-5">
             <div class="quiz-topbar bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
-                <div class="flex items-center space-x-2.5 w-full md:w-auto justify-between md:justify-start flex-wrap gap-2">
+            <div class="flex items-center w-full md:w-auto justify-start flex-wrap gap-2">
                     <button onclick="confirmExitQuiz()" class="text-slate-400 hover:text-red-400 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5">
                         <i class="fa-solid fa-xmark text-sm"></i> Părăsește
                     </button>
                     <button onclick="proposeCurrentQuizQuestion()" class="text-amber-300 hover:text-amber-200 transition-colors p-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold flex items-center gap-1.5" title="Propune o modificare pentru această întrebare">
                         <i class="fa-solid fa-lightbulb text-amber-400 text-sm"></i> Propune modificare
                     </button>
-                    <div class="text-left">
-                        <span id="quiz-subject-badge" class="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">TGD</span>
-                        <span id="quiz-sem-badge" class="px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-slate-800 text-slate-300 ml-1.5">Sem 1</span>
+                    <div class="quiz-badges-wrap w-full sm:w-auto flex flex-wrap items-center gap-1.5 text-left">
+                        <span id="quiz-subject-badge" class="px-2 sm:px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-wider leading-snug bg-amber-500/20 text-amber-400 border border-amber-500/30">TGD</span>
+                        <span id="quiz-sem-badge" class="px-2 sm:px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-bold uppercase tracking-normal sm:tracking-wider whitespace-nowrap shrink-0 bg-slate-800 text-slate-300">Sem 1</span>
                     </div>
                 </div>
 
@@ -413,6 +461,7 @@
                         <button type="button" id="btn-like" onclick="voteCurrentQuestion('LIKE')" title="Îmi place întrebarea" aria-label="Îmi place întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-up"></i><span id="like-count" class="text-[11px]">0</span></button>
                         <button type="button" id="btn-dislike" onclick="voteCurrentQuestion('DISLIKE')" title="Nu mi se pare bună întrebarea" aria-label="Nu mi se pare bună întrebarea" aria-pressed="false" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-500 hover:text-slate-300"><i class="fa-regular fa-thumbs-down"></i><span id="dislike-count" class="text-[11px]">0</span></button>
                         <button type="button" id="btn-fs" onclick="enterQuizFullscreen()" title="Ecran complet" aria-label="Ecran complet" class="px-2 py-1 rounded-lg transition-colors text-slate-500 hover:text-slate-300"><i class="fa-solid fa-expand"></i></button>
+                        <button type="button" id="btn-quiz-size" onclick="cycleQuizTextSize()" title="Dimensiune text quiz (Mari / Medii / Mai mici / Mici)" aria-label="Dimensiune text quiz" class="px-2 py-1 rounded-lg transition-colors flex items-center gap-1 text-slate-300 hover:text-amber-300 bg-slate-800/80 border border-slate-700/80"><span class="font-bold">Aa</span><span id="quiz-size-label" class="text-[11px]">Mari</span></button>
                     </div>
                 </div>
             </div>
