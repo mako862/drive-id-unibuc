@@ -125,8 +125,9 @@ export const clearCookie = () => `${COOKIE}=; Path=/api/quiz; HttpOnly; Secure; 
 
 export const USER_COOKIE = 'quiz_user_session';
 export const USER_SESSION_SECONDS = 30 * 24 * 3600;
+export const USER_SHORT_SESSION_SECONDS = 12 * 3600;
 export const BACKUP_TTL_MS = 24 * 60 * 60 * 1000;
-export const userSessionCookie = token => `${USER_COOKIE}=${token}; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=${USER_SESSION_SECONDS}`;
+export const userSessionCookie = (token, maxAge = USER_SESSION_SECONDS) => `${USER_COOKIE}=${token}; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 export const clearUserCookie = () => `${USER_COOKIE}=; Path=/api/quiz; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 
 export function readCookie(request, name) {
