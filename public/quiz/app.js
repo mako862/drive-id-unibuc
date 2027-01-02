@@ -301,6 +301,7 @@ window.signOutAdmin = async function () {
     try { await api('signout'); } catch { }
     window.isAdmin = false;
     window.adminAnalyticsData = null;
+    if (typeof resetAdminCommunityTraps === 'function') resetAdminCommunityTraps();
     updateAdminUI();
     document.getElementById('settings-modal').classList.add('hidden');
     showToast('Deconectat din modul administrator.', 'info');
@@ -3370,6 +3371,7 @@ window.loadAdminAnalytics = async function () {
         const data = await api('adminAnalytics');
         window.adminAnalyticsData = data;
         renderAdminAnalytics();
+        if (typeof loadAdminCommunityTraps === 'function') loadAdminCommunityTraps();
     }, 'Accesul la Panoul Admin necesită autentificare.');
 };
 
@@ -4616,6 +4618,271 @@ window.confirmRestoreDailyBackup = async function (userId, idx) {
     }
 };
 
+
+// ---------- Panou Admin: Top capcane pe materii (doar admin, fără impact pe studenți) ----------
+const adminTrapsState = {
+    items: [],
+    selectedIds: new Set(),
+};
+
+function resetAdminCommunityTraps() {
+    adminTrapsState.items = [];
+    adminTrapsState.selectedIds.clear();
+    const listEl = document.getElementById('admin-traps-list');
+    const statusEl = document.getElementById('admin-traps-status');
+    if (listEl) listEl.innerHTML = '';
+    if (statusEl) statusEl.textContent = '';
+    updateAdminTrapsBulkBar();
+}
+
+function getTrapBadge(status) {
+    if (status === 'real_trap') {
+        return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Capcană reală</span>';
+    }
+    if (status === 'ambiguous') {
+        return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">Posibil ambiguă (verifică)</span>';
+    }
+    return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">De urmărit</span>';
+}
+
+function formatOptionsForCopy(options) {
+    if (!options) return { text: '', correctLabel: '' };
+    let parsed = options;
+    if (typeof options === 'string') {
+        try { parsed = JSON.parse(options); } catch { return { text: options, correctLabel: '' }; }
+    }
+    if (!Array.isArray(parsed)) return { text: '', correctLabel: '' };
+
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const correctLetters = [];
+    const lines = parsed.map((opt, idx) => {
+        const letter = letters[idx] || String(idx + 1);
+        const optText = typeof opt === 'object' && opt !== null ? (opt.text ?? '') : String(opt);
+        if (typeof opt === 'object' && opt !== null && opt.correct) {
+            correctLetters.push(letter);
+        }
+        return `   ${letter}) ${optText}`;
+    });
+
+    return {
+        text: lines.join('\n'),
+        correctLabel: correctLetters.length ? correctLetters.join(', ') : 'Nicio variantă corectă (0 corecte)',
+    };
+}
+
+function formatTrapsForCaseStudy(items) {
+    const subjectLabel = items.length === 1
+        ? (items[0].subject_label || items[0].subject || 'General')
+        : [...new Set(items.map(i => i.subject_label || i.subject).filter(Boolean))].join(', ') || 'General';
+
+    const header = [
+        '=== CAPCANELE COMUNITĂȚII — MATERIAL PENTRU SPEȚĂ ===',
+        `Materie: ${subjectLabel}`,
+        `Grile incluse: ${items.length}`,
+        `Data extragerii: ${new Date().toLocaleDateString('ro-RO')}`,
+        '',
+    ].join('\n');
+
+    const body = items.map((item, idx) => {
+        const { text: optionsText, correctLabel } = formatOptionsForCopy(item.options);
+        const metaTag = `${item.subject_label || item.subject || 'Fără materie'} · An ${item.year || 1}, Sem. ${item.semester || 1}`;
+        const lines = [
+            `${idx + 1}. [${metaTag}]`,
+            `Întrebare: ${item.question_text || `(ID #${item.question_id})`}`,
+        ];
+        if (optionsText) lines.push(`Variante:\n${optionsText}`);
+        if (correctLabel) lines.push(`Răspuns corect: ${correctLabel}`);
+        if (item.explanation) lines.push(`Explicație: ${item.explanation}`);
+        lines.push(
+            `Statistici comunitate: Rată greșeală ${item.error_rate}% (${item.wrong_attempts}/${item.total_attempts} încercări, ${item.unique_students} studenți) | Nu știu: ${item.dont_know_count} | Marcate: ${item.trap_flag_count} | Dislike: ${item.dislikes} / Like: ${item.likes}`
+        );
+        return lines.join('\n');
+    }).join('\n\n----------------------------------------\n\n');
+
+    return `${header}${body}`;
+}
+
+async function copyTextToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+}
+
+function updateAdminTrapsBulkBar() {
+    const bar = document.getElementById('admin-traps-bulk-bar');
+    const countEl = document.getElementById('admin-traps-selected-count');
+    if (!bar || !countEl) return;
+
+    const count = adminTrapsState.selectedIds.size;
+    bar.classList.toggle('hidden', count === 0);
+    countEl.textContent = count === 1 ? '1 grilă selectată' : `${count} grile selectate`;
+}
+
+function renderAdminTrapsList() {
+    const listEl = document.getElementById('admin-traps-list');
+    const statusEl = document.getElementById('admin-traps-status');
+    if (!listEl) return;
+
+    if (!adminTrapsState.items.length) {
+        listEl.innerHTML = '';
+        if (statusEl) {
+            statusEl.textContent = 'Nu există încă grile care să îndeplinească filtrele alese. Încearcă un prag mai mic de încercări.';
+        }
+        updateAdminTrapsBulkBar();
+        return;
+    }
+
+    if (statusEl) {
+        statusEl.textContent = `Afișate ${adminTrapsState.items.length} grile ordonate după rata de greșeală.`;
+    }
+
+    listEl.innerHTML = adminTrapsState.items.map((item, idx) => {
+        const idStr = String(item.question_id);
+        const checked = adminTrapsState.selectedIds.has(idStr) ? 'checked' : '';
+        const subjectText = item.subject_label || item.subject || 'General';
+        return `
+            <article class="admin-trap-item p-4 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-slate-700 transition-colors" data-id="${escapeHtml(idStr)}">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <label class="flex flex-wrap items-center gap-2 cursor-pointer font-semibold text-sm text-slate-200">
+                        <input type="checkbox" class="admin-trap-select rounded border-slate-600 bg-slate-800 text-amber-500 focus:ring-amber-500" data-id="${escapeHtml(idStr)}" ${checked} />
+                        <span class="text-slate-400">#${idx + 1}</span>
+                        ${getTrapBadge(item.trap_status)}
+                        <span class="text-xs text-slate-400 font-medium">
+                            ${escapeHtml(subjectText)} · An ${item.year || 1}, Sem. ${item.semester || 1}
+                        </span>
+                    </label>
+
+                    <button type="button" class="admin-trap-copy-one px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-all" data-id="${escapeHtml(idStr)}">
+                        <i class="fa-regular fa-copy mr-1"></i> Copiază pentru speță
+                    </button>
+                </div>
+
+                <p class="my-2.5 text-sm text-slate-100 leading-relaxed">
+                    ${escapeHtml(item.question_text || `Întrebare #${item.question_id}`)}
+                </p>
+
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                    <span><strong class="text-rose-400">Eșec:</strong> ${item.error_rate}% (${item.wrong_attempts}/${item.total_attempts})</span>
+                    <span><strong class="text-slate-300">Studenți:</strong> ${item.unique_students}</span>
+                    <span><strong class="text-slate-300">Nu știu:</strong> ${item.dont_know_count}</span>
+                    <span><strong class="text-slate-300">Marcate:</strong> ${item.trap_flag_count}</span>
+                    <span><strong class="text-slate-300">Dislike:</strong> ${item.dislikes} · <strong class="text-slate-300">Like:</strong> ${item.likes}</span>
+                </div>
+            </article>
+        `;
+    }).join('');
+
+    updateAdminTrapsBulkBar();
+}
+
+window.loadAdminCommunityTraps = async function () {
+    const subjectEl = document.getElementById('admin-traps-subject');
+    const minEl = document.getElementById('admin-traps-min-attempts');
+    const modeEl = document.getElementById('admin-traps-filter-mode');
+    const limitEl = document.getElementById('admin-traps-limit');
+    const statusEl = document.getElementById('admin-traps-status');
+    if (!subjectEl) return;
+
+    if (statusEl) statusEl.textContent = 'Se încarcă statisticile comunității...';
+
+    await runAdminAction(async () => {
+        try {
+            const data = await api('adminCommunityTraps', {
+                subject: subjectEl.value || 'all',
+                minAttempts: minEl?.value || '3',
+                filterMode: modeEl?.value || 'all',
+                limit: limitEl?.value || '15',
+            });
+
+            if (Array.isArray(data.subjects)) {
+                const current = subjectEl.value || 'all';
+                subjectEl.innerHTML = '<option value="all">Toate materiile</option>' +
+                    data.subjects.map(s => `<option value="${escapeHtml(s.code)}">${escapeHtml(s.label)}</option>`).join('');
+                const hasCurrent = current === 'all' || data.subjects.some(s => s.code === current);
+                subjectEl.value = hasCurrent ? current : 'all';
+            }
+
+            adminTrapsState.items = data.traps || [];
+            const visibleIds = new Set(adminTrapsState.items.map(i => String(i.question_id)));
+            for (const id of [...adminTrapsState.selectedIds]) {
+                if (!visibleIds.has(id)) adminTrapsState.selectedIds.delete(id);
+            }
+
+            renderAdminTrapsList();
+        } catch (err) {
+            if (err.status === 401) throw err;
+            if (statusEl) statusEl.textContent = `Eroare: ${err.message || 'Nu s-au putut încărca datele.'}`;
+        }
+    }, 'Accesul la Top capcane necesită autentificare administrator.');
+};
+
+window.initAdminCommunityTraps = function () {
+    const card = document.getElementById('admin-community-traps-card');
+    if (!card || card.dataset.bound === '1') return;
+    card.dataset.bound = '1';
+
+    ['admin-traps-subject', 'admin-traps-min-attempts', 'admin-traps-filter-mode', 'admin-traps-limit']
+        .forEach(id => {
+            document.getElementById(id)?.addEventListener('change', () => loadAdminCommunityTraps());
+        });
+
+    document.getElementById('admin-traps-refresh')?.addEventListener('click', () => loadAdminCommunityTraps());
+
+    document.getElementById('admin-traps-clear-selected')?.addEventListener('click', () => {
+        adminTrapsState.selectedIds.clear();
+        renderAdminTrapsList();
+    });
+
+    document.getElementById('admin-traps-copy-selected')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        const selectedItems = adminTrapsState.items.filter(i =>
+            adminTrapsState.selectedIds.has(String(i.question_id))
+        );
+        if (!selectedItems.length) return;
+
+        await copyTextToClipboard(formatTrapsForCaseStudy(selectedItems));
+        const original = btn.textContent;
+        btn.textContent = `Copiat (${selectedItems.length} grile)!`;
+        if (typeof showToast === 'function') {
+            showToast(`Copiate ${selectedItems.length} grile în format pentru speță.`, 'success');
+        }
+        setTimeout(() => { btn.textContent = original; }, 1800);
+    });
+
+    document.getElementById('admin-traps-list')?.addEventListener('change', e => {
+        const cb = e.target.closest('.admin-trap-select');
+        if (!cb) return;
+        const id = cb.dataset.id;
+        if (cb.checked) adminTrapsState.selectedIds.add(id);
+        else adminTrapsState.selectedIds.delete(id);
+        updateAdminTrapsBulkBar();
+    });
+
+    document.getElementById('admin-traps-list')?.addEventListener('click', async e => {
+        const btn = e.target.closest('.admin-trap-copy-one');
+        if (!btn) return;
+        const item = adminTrapsState.items.find(i => String(i.question_id) === btn.dataset.id);
+        if (!item) return;
+
+        await copyTextToClipboard(formatTrapsForCaseStudy([item]));
+        const original = btn.innerHTML;
+        btn.textContent = 'Copiat!';
+        if (typeof showToast === 'function') {
+            showToast('Grila a fost copiată în format pentru speță.', 'success');
+        }
+        setTimeout(() => { btn.innerHTML = original; }, 1500);
+    });
+};
+
 // 14. UTILITARE & PORNIRE
 // =========================================================================
 function shuffleArray(array) {
@@ -4634,5 +4901,6 @@ window.addEventListener('DOMContentLoaded', () => {
     applySavedCfgPrefs();
     applyQuizTextSize();
     applySubjectCatalog(DEFAULT_SUBJECT_CATALOG);
+    initAdminCommunityTraps();
     fetchData();
 });
