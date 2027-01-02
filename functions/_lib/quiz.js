@@ -117,6 +117,124 @@ export async function checkPasswordRecord(secret, record, password) {
   return safeEqual(await hmacHex(secret, `qzpw:${salt}:${password}`), hash);
 }
 
+/**
+ * Returnează topul celor mai greșite întrebări filtrate pe materie,
+ * agregând separat încercările, voturile (like/dislike) și marcajele (Nu știu / Capcană).
+ *
+ * ADAPTEAZĂ numele tabelelor/coloanelor din SQL la schema ta existentă din Neon:
+ * - quiz_answers: question_id, user_id, is_correct
+ * - question_votes: question_id, vote (1 = like, -1 = dislike)
+ * - question_flags: question_id, flag_type ('nu_stiu' | 'capcana')
+ * - questions: id, subject, chapter, question_text, options, correct_option, explanation
+ *   (Dacă întrebările nu sunt în Neon, ci într-un JSON/array pe frontend, elimină JOIN-ul pe `questions`
+ *    și hidratează textul întrebării în `app.js` după `question_id`.)
+ */
+export async function getCommunityTraps(sql, options = {}) {
+  const subject = options.subject && options.subject !== 'all' ? String(options.subject).trim() : null;
+  const minAttempts = Math.max(1, Math.min(500, parseInt(options.minAttempts, 10) || 3));
+  const limit = Math.max(1, Math.min(50, parseInt(options.limit, 10) || 15));
+  const filterMode = options.filterMode || 'all'; // 'all' | 'clean' | 'ambiguous'
+  const excludeDisliked = Boolean(options.excludeDisliked);
+
+  const rows = await sql`
+    WITH attempts_agg AS (
+      SELECT
+        question_id,
+        COUNT(*)::int AS total_attempts,
+        COUNT(DISTINCT user_id)::int AS unique_students,
+        SUM(CASE WHEN is_correct = false THEN 1 ELSE 0 END)::int AS wrong_attempts
+      FROM quiz_answers
+      GROUP BY question_id
+    ),
+    votes_agg AS (
+      SELECT
+        question_id,
+        SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)::int AS likes,
+        SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)::int AS dislikes
+      FROM question_votes
+      GROUP BY question_id
+    ),
+    flags_agg AS (
+      SELECT
+        question_id,
+        SUM(CASE WHEN flag_type = 'nu_stiu' THEN 1 ELSE 0 END)::int AS dont_know_count,
+        SUM(CASE WHEN flag_type = 'capcana' THEN 1 ELSE 0 END)::int AS trap_flag_count
+      FROM question_flags
+      GROUP BY question_id
+    )
+    SELECT
+      q.id AS question_id,
+      q.subject,
+      q.chapter,
+      q.question_text,
+      q.options,
+      q.correct_option,
+      q.explanation,
+      a.total_attempts,
+      a.unique_students,
+      a.wrong_attempts,
+      ROUND((a.wrong_attempts::numeric / NULLIF(a.total_attempts, 0)) * 100, 1)::float AS error_rate,
+      COALESCE(v.likes, 0)::int AS likes,
+      COALESCE(v.dislikes, 0)::int AS dislikes,
+      COALESCE(f.dont_know_count, 0)::int AS dont_know_count,
+      COALESCE(f.trap_flag_count, 0)::int AS trap_flag_count
+    FROM attempts_agg a
+    JOIN questions q ON q.id = a.question_id
+    LEFT JOIN votes_agg v ON v.question_id = a.question_id
+    LEFT JOIN flags_agg f ON f.question_id = a.question_id
+    WHERE a.total_attempts >= ${minAttempts}
+      AND a.wrong_attempts > 0
+      AND (${subject}::text IS NULL OR q.subject = ${subject})
+      AND (${excludeDisliked}::boolean = false OR COALESCE(v.dislikes, 0) < 2)
+    ORDER BY
+      error_rate DESC,
+      (COALESCE(f.dont_know_count, 0) + COALESCE(f.trap_flag_count, 0)) DESC,
+      a.total_attempts DESC
+    LIMIT ${limit * 2}
+  `;
+
+  // Clasificare: separă „zgomotul” (grile ambigue cu dislike-uri) de „capcanele reale”
+  const classified = rows.map((row) => {
+    const dislikes = Number(row.dislikes || 0);
+    const errorRate = Number(row.error_rate || 0);
+    const signals = Number(row.dont_know_count || 0) + Number(row.trap_flag_count || 0);
+    const dislikeRatio = row.unique_students > 0 ? dislikes / row.unique_students : 0;
+
+    let trapStatus = 'watch'; // 'real_trap' | 'ambiguous' | 'watch'
+    if (dislikes >= 2 || (dislikes >= 1 && dislikeRatio >= 0.25)) {
+      trapStatus = 'ambiguous';
+    } else if (errorRate >= 50 || signals >= 2) {
+      trapStatus = 'real_trap';
+    }
+
+    return {
+      ...row,
+      trap_status: trapStatus,
+    };
+  });
+
+  const filtered = classified.filter((item) => {
+    if (filterMode === 'clean') return item.trap_status !== 'ambiguous';
+    if (filterMode === 'ambiguous') return item.trap_status === 'ambiguous';
+    return true;
+  });
+
+  return filtered.slice(0, limit);
+}
+
+/**
+ * Returnează lista de materii disponibile pentru dropdown-ul din Admin.
+ */
+export async function getAvailableSubjects(sql) {
+  const rows = await sql`
+    SELECT DISTINCT subject
+    FROM questions
+    WHERE subject IS NOT NULL AND subject <> ''
+    ORDER BY subject ASC
+  `;
+  return rows.map((r) => r.subject);
+}
+
 // ---------- cookie ----------
 export const COOKIE = 'quiz_session';
 export const SESSION_SECONDS = 7 * 24 * 3600;
