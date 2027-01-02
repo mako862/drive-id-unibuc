@@ -12,6 +12,7 @@ import {
   normalizeUsername, normalizeSeries, requirePin, emptyUserData, normalizeUserData,
   newId, validId, toQuestion, toProposal,
 } from '../_lib/quiz.js';
+import { getCommunityTraps, getAvailableSubjects } from './lib-quiz.js';
 
 const safeParse = text => { try { return JSON.parse(text); } catch { return null; } };
 
@@ -1013,6 +1014,43 @@ async function actionImportData(ctx) {
     await setSetting(ctx.db, 'subjects', JSON.stringify([...merged.values()]));
   }
   return { success: true, added, updated, skipped, proposals: proposalsImported };
+}
+
+// În routerul tău din api-quiz.js (ex. GET /api/quiz?action=admin_community_traps)
+if (action === 'admin_community_traps' && request.method === 'GET') {
+  // ADAPTEAZĂ: înlocuiește cu verificarea ta existentă de admin (ex. verifyAdminSession / checkAdminPin)
+  const adminCheck = await requireAdmin(request, env, sql);
+  if (!adminCheck.ok) {
+    return jsonResponse({ error: 'Acces interzis.' }, 403);
+  }
+
+  const url = new URL(request.url);
+  const subject = url.searchParams.get('subject') || 'all';
+  const minAttempts = url.searchParams.get('minAttempts') || '3';
+  const limit = url.searchParams.get('limit') || '15';
+  const filterMode = url.searchParams.get('filterMode') || 'all';
+
+  try {
+    const [traps, subjects] = await Promise.all([
+      getCommunityTraps(sql, { subject, minAttempts, limit, filterMode }),
+      getAvailableSubjects(sql),
+    ]);
+
+    return jsonResponse({
+      ok: true,
+      subjects,
+      traps,
+      meta: {
+        subject,
+        minAttempts: parseInt(minAttempts, 10) || 3,
+        filterMode,
+        count: traps.length,
+      },
+    });
+  } catch (err) {
+    console.error('admin_community_traps error:', err);
+    return jsonResponse({ error: 'Nu s-au putut încărca capcanele comunității.' }, 500);
+  }
 }
 
 // ---------- voturi pe întrebări (oricine) ----------
