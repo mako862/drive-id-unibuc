@@ -117,124 +117,6 @@ export async function checkPasswordRecord(secret, record, password) {
   return safeEqual(await hmacHex(secret, `qzpw:${salt}:${password}`), hash);
 }
 
-/**
- * Returnează topul celor mai greșite întrebări filtrate pe materie,
- * agregând separat încercările, voturile (like/dislike) și marcajele (Nu știu / Capcană).
- *
- * ADAPTEAZĂ numele tabelelor/coloanelor din SQL la schema ta existentă din Neon:
- * - quiz_answers: question_id, user_id, is_correct
- * - question_votes: question_id, vote (1 = like, -1 = dislike)
- * - question_flags: question_id, flag_type ('nu_stiu' | 'capcana')
- * - questions: id, subject, chapter, question_text, options, correct_option, explanation
- *   (Dacă întrebările nu sunt în Neon, ci într-un JSON/array pe frontend, elimină JOIN-ul pe `questions`
- *    și hidratează textul întrebării în `app.js` după `question_id`.)
- */
-export async function getCommunityTraps(sql, options = {}) {
-  const subject = options.subject && options.subject !== 'all' ? String(options.subject).trim() : null;
-  const minAttempts = Math.max(1, Math.min(500, parseInt(options.minAttempts, 10) || 3));
-  const limit = Math.max(1, Math.min(50, parseInt(options.limit, 10) || 15));
-  const filterMode = options.filterMode || 'all'; // 'all' | 'clean' | 'ambiguous'
-  const excludeDisliked = Boolean(options.excludeDisliked);
-
-  const rows = await sql`
-    WITH attempts_agg AS (
-      SELECT
-        question_id,
-        COUNT(*)::int AS total_attempts,
-        COUNT(DISTINCT user_id)::int AS unique_students,
-        SUM(CASE WHEN is_correct = false THEN 1 ELSE 0 END)::int AS wrong_attempts
-      FROM quiz_answers
-      GROUP BY question_id
-    ),
-    votes_agg AS (
-      SELECT
-        question_id,
-        SUM(CASE WHEN vote = 1 THEN 1 ELSE 0 END)::int AS likes,
-        SUM(CASE WHEN vote = -1 THEN 1 ELSE 0 END)::int AS dislikes
-      FROM question_votes
-      GROUP BY question_id
-    ),
-    flags_agg AS (
-      SELECT
-        question_id,
-        SUM(CASE WHEN flag_type = 'nu_stiu' THEN 1 ELSE 0 END)::int AS dont_know_count,
-        SUM(CASE WHEN flag_type = 'capcana' THEN 1 ELSE 0 END)::int AS trap_flag_count
-      FROM question_flags
-      GROUP BY question_id
-    )
-    SELECT
-      q.id AS question_id,
-      q.subject,
-      q.chapter,
-      q.question_text,
-      q.options,
-      q.correct_option,
-      q.explanation,
-      a.total_attempts,
-      a.unique_students,
-      a.wrong_attempts,
-      ROUND((a.wrong_attempts::numeric / NULLIF(a.total_attempts, 0)) * 100, 1)::float AS error_rate,
-      COALESCE(v.likes, 0)::int AS likes,
-      COALESCE(v.dislikes, 0)::int AS dislikes,
-      COALESCE(f.dont_know_count, 0)::int AS dont_know_count,
-      COALESCE(f.trap_flag_count, 0)::int AS trap_flag_count
-    FROM attempts_agg a
-    JOIN questions q ON q.id = a.question_id
-    LEFT JOIN votes_agg v ON v.question_id = a.question_id
-    LEFT JOIN flags_agg f ON f.question_id = a.question_id
-    WHERE a.total_attempts >= ${minAttempts}
-      AND a.wrong_attempts > 0
-      AND (${subject}::text IS NULL OR q.subject = ${subject})
-      AND (${excludeDisliked}::boolean = false OR COALESCE(v.dislikes, 0) < 2)
-    ORDER BY
-      error_rate DESC,
-      (COALESCE(f.dont_know_count, 0) + COALESCE(f.trap_flag_count, 0)) DESC,
-      a.total_attempts DESC
-    LIMIT ${limit * 2}
-  `;
-
-  // Clasificare: separă „zgomotul” (grile ambigue cu dislike-uri) de „capcanele reale”
-  const classified = rows.map((row) => {
-    const dislikes = Number(row.dislikes || 0);
-    const errorRate = Number(row.error_rate || 0);
-    const signals = Number(row.dont_know_count || 0) + Number(row.trap_flag_count || 0);
-    const dislikeRatio = row.unique_students > 0 ? dislikes / row.unique_students : 0;
-
-    let trapStatus = 'watch'; // 'real_trap' | 'ambiguous' | 'watch'
-    if (dislikes >= 2 || (dislikes >= 1 && dislikeRatio >= 0.25)) {
-      trapStatus = 'ambiguous';
-    } else if (errorRate >= 50 || signals >= 2) {
-      trapStatus = 'real_trap';
-    }
-
-    return {
-      ...row,
-      trap_status: trapStatus,
-    };
-  });
-
-  const filtered = classified.filter((item) => {
-    if (filterMode === 'clean') return item.trap_status !== 'ambiguous';
-    if (filterMode === 'ambiguous') return item.trap_status === 'ambiguous';
-    return true;
-  });
-
-  return filtered.slice(0, limit);
-}
-
-/**
- * Returnează lista de materii disponibile pentru dropdown-ul din Admin.
- */
-export async function getAvailableSubjects(sql) {
-  const rows = await sql`
-    SELECT DISTINCT subject
-    FROM questions
-    WHERE subject IS NOT NULL AND subject <> ''
-    ORDER BY subject ASC
-  `;
-  return rows.map((r) => r.subject);
-}
-
 // ---------- cookie ----------
 export const COOKIE = 'quiz_session';
 export const SESSION_SECONDS = 7 * 24 * 3600;
@@ -458,3 +340,160 @@ export const toProposal = r => ({
   text: r.text, explanation: r.explanation, options: parseOptions(r.options),
   proposalNotes: r.notes, likes: Number(r.likes), dislikes: Number(r.dislikes), createdAt: Number(r.created_at),
 });
+
+// ---------- Top capcane ale comunității (agregare din qz_questions + qz_users.data) ----------
+const safeJsonParse = text => { try { return JSON.parse(text); } catch { return null; } };
+
+/**
+ * Returnează lista de materii disponibile (cod + etichetă) pentru dropdown-ul din Admin.
+ */
+export async function getAvailableSubjects(db) {
+  const [sRows, qSubs] = await Promise.all([
+    db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
+    db(`SELECT DISTINCT subject FROM qz_questions WHERE subject IS NOT NULL AND subject <> '' ORDER BY subject ASC`),
+  ]);
+
+  const catalog = normalizeCategories(safeJsonParse(sRows[0]?.value));
+  const map = new Map(catalog.map(c => [c.code, c.label]));
+  for (const r of qSubs) {
+    const code = normalizeSubject(r.subject);
+    if (code && !map.has(code)) map.set(code, code);
+  }
+
+  return [...map.entries()]
+    .map(([code, label]) => ({ code, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ro', { sensitivity: 'base' }));
+}
+
+/**
+ * Returnează topul celor mai greșite întrebări filtrate pe materie,
+ * agregând separat încercările (qz_users.data -> stats.questions), voturile (qz_questions.likes/dislikes),
+ * marcajele „Nu știu” (dontKnow) și marcajele salvate (bookmarks).
+ * Scrisă generic: acum este apelată doar din Panoul Admin; în semestrul 2 poate fi refolosită
+ * direct pentru studenți trecând { excludeDisliked: true }.
+ */
+export async function getCommunityTraps(db, options = {}) {
+  const rawSubject = options.subject && options.subject !== 'all' ? normalizeSubject(options.subject) : null;
+  const minAttempts = Math.max(1, Math.min(500, parseInt(options.minAttempts, 10) || 3));
+  const limit = Math.max(1, Math.min(50, parseInt(options.limit, 10) || 15));
+  const filterMode = ['all', 'clean', 'ambiguous'].includes(options.filterMode) ? options.filterMode : 'all';
+  const excludeDisliked = Boolean(options.excludeDisliked);
+
+  const [qRows, uRows, sRows] = await Promise.all([
+    rawSubject
+      ? db(
+          `SELECT id, subject, year, semester, text, explanation, options, likes, dislikes
+           FROM qz_questions
+           WHERE subject = $1`,
+          [rawSubject]
+        )
+      : db(
+          `SELECT id, subject, year, semester, text, explanation, options, likes, dislikes
+           FROM qz_questions`
+        ),
+    db(`SELECT id, data FROM qz_users`),
+    db(`SELECT value FROM qz_settings WHERE key = 'subjects'`),
+  ]);
+
+  const catalog = normalizeCategories(safeJsonParse(sRows[0]?.value));
+  const subjectLabels = Object.fromEntries(catalog.map(c => [c.code, c.label]));
+
+  const qMap = new Map();
+  for (const q of qRows) qMap.set(q.id, q);
+
+  // Agregare separată per întrebare (fără multiplicare la JOIN)
+  const agg = new Map();
+  const ensureAgg = qId => {
+    let entry = agg.get(qId);
+    if (!entry) {
+      entry = {
+        total_attempts: 0,
+        unique_students: 0,
+        wrong_attempts: 0,
+        dont_know_count: 0,
+        trap_flag_count: 0, // marcaje personale (bookmarks)
+      };
+      agg.set(qId, entry);
+    }
+    return entry;
+  };
+
+  for (const u of uRows) {
+    const parsed = normalizeUserData(safeJsonParse(u.data));
+
+    for (const [qId, st] of Object.entries(parsed.stats.questions || {})) {
+      if (!qMap.has(qId)) continue;
+      const attempts = Number(st.s) || 0;
+      const wrong = Math.min(attempts, Number(st.w) || 0);
+      if (attempts <= 0) continue;
+      const entry = ensureAgg(qId);
+      entry.total_attempts += attempts;
+      entry.wrong_attempts += wrong;
+      entry.unique_students += 1;
+    }
+
+    for (const qId of parsed.dontKnow || []) {
+      if (!qMap.has(qId)) continue;
+      ensureAgg(qId).dont_know_count += 1;
+    }
+
+    for (const qId of parsed.bookmarks || []) {
+      if (!qMap.has(qId)) continue;
+      ensureAgg(qId).trap_flag_count += 1;
+    }
+  }
+
+  const classified = [];
+  for (const [qId, stats] of agg.entries()) {
+    if (stats.total_attempts < minAttempts || stats.wrong_attempts <= 0) continue;
+    const q = qMap.get(qId);
+    if (!q) continue;
+
+    const likes = Number(q.likes) || 0;
+    const dislikes = Number(q.dislikes) || 0;
+    if (excludeDisliked && dislikes >= 2) continue;
+
+    const errorRate = Number(((stats.wrong_attempts / stats.total_attempts) * 100).toFixed(1));
+    const signals = stats.dont_know_count + stats.trap_flag_count;
+    const dislikeRatio = stats.unique_students > 0 ? dislikes / stats.unique_students : 0;
+
+    let trapStatus = 'watch'; // 'real_trap' | 'ambiguous' | 'watch'
+    if (dislikes >= 2 || (dislikes >= 1 && dislikeRatio >= 0.25)) {
+      trapStatus = 'ambiguous';
+    } else if (errorRate >= 50 || signals >= 2) {
+      trapStatus = 'real_trap';
+    }
+
+    if (filterMode === 'clean' && trapStatus === 'ambiguous') continue;
+    if (filterMode === 'ambiguous' && trapStatus !== 'ambiguous') continue;
+
+    const subjectCode = normalizeSubject(q.subject) || 'GENERAL';
+    classified.push({
+      question_id: q.id,
+      subject: subjectCode,
+      subject_label: subjectLabels[subjectCode] || subjectCode,
+      year: Number(q.year) || 1,
+      semester: Number(q.semester) || 1,
+      question_text: q.text,
+      options: parseOptions(q.options),
+      explanation: q.explanation || '',
+      total_attempts: stats.total_attempts,
+      unique_students: stats.unique_students,
+      wrong_attempts: stats.wrong_attempts,
+      error_rate: errorRate,
+      likes,
+      dislikes,
+      dont_know_count: stats.dont_know_count,
+      trap_flag_count: stats.trap_flag_count,
+      trap_status: trapStatus,
+    });
+  }
+
+  classified.sort((a, b) =>
+    b.error_rate - a.error_rate ||
+    (b.dont_know_count + b.trap_flag_count) - (a.dont_know_count + a.trap_flag_count) ||
+    b.total_attempts - a.total_attempts
+  );
+
+  return classified.slice(0, limit);
+}
