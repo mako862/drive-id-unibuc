@@ -11,8 +11,8 @@ import {
   normalizeQuestion, normalizeCategories, normalizeSubject, cleanNotes,
   normalizeUsername, normalizeSeries, requirePin, emptyUserData, normalizeUserData,
   newId, validId, toQuestion, toProposal,
+  getCommunityTraps, getAvailableSubjects,
 } from '../_lib/quiz.js';
-import { getCommunityTraps, getAvailableSubjects } from './lib-quiz.js';
 
 const safeParse = text => { try { return JSON.parse(text); } catch { return null; } };
 
@@ -775,6 +775,26 @@ async function actionAdminAnalytics(ctx) {
   };
 }
 
+async function actionAdminCommunityTraps(ctx) {
+  await requireAdmin(ctx);
+  const subject = String(ctx.body.subject ?? 'all').trim() || 'all';
+  const minAttempts = Math.max(1, Math.min(500, parseInt(ctx.body.minAttempts, 10) || 3));
+  const limit = Math.max(1, Math.min(50, parseInt(ctx.body.limit, 10) || 15));
+  const filterMode = ['all', 'clean', 'ambiguous'].includes(ctx.body.filterMode) ? ctx.body.filterMode : 'all';
+
+  const [traps, subjects] = await Promise.all([
+    getCommunityTraps(ctx.db, { subject, minAttempts, limit, filterMode }),
+    getAvailableSubjects(ctx.db),
+  ]);
+
+  return {
+    ok: true,
+    subjects,
+    traps,
+    meta: { subject, minAttempts, filterMode, count: traps.length },
+  };
+}
+
 async function actionAdminResetUserPin(ctx) {
   await requireAdmin(ctx);
   const userId = requireId(ctx.body.userId, 'utilizator');
@@ -1016,43 +1036,6 @@ async function actionImportData(ctx) {
   return { success: true, added, updated, skipped, proposals: proposalsImported };
 }
 
-// În routerul tău din api-quiz.js (ex. GET /api/quiz?action=admin_community_traps)
-if (action === 'admin_community_traps' && request.method === 'GET') {
-  // ADAPTEAZĂ: înlocuiește cu verificarea ta existentă de admin (ex. verifyAdminSession / checkAdminPin)
-  const adminCheck = await requireAdmin(request, env, sql);
-  if (!adminCheck.ok) {
-    return jsonResponse({ error: 'Acces interzis.' }, 403);
-  }
-
-  const url = new URL(request.url);
-  const subject = url.searchParams.get('subject') || 'all';
-  const minAttempts = url.searchParams.get('minAttempts') || '3';
-  const limit = url.searchParams.get('limit') || '15';
-  const filterMode = url.searchParams.get('filterMode') || 'all';
-
-  try {
-    const [traps, subjects] = await Promise.all([
-      getCommunityTraps(sql, { subject, minAttempts, limit, filterMode }),
-      getAvailableSubjects(sql),
-    ]);
-
-    return jsonResponse({
-      ok: true,
-      subjects,
-      traps,
-      meta: {
-        subject,
-        minAttempts: parseInt(minAttempts, 10) || 3,
-        filterMode,
-        count: traps.length,
-      },
-    });
-  } catch (err) {
-    console.error('admin_community_traps error:', err);
-    return jsonResponse({ error: 'Nu s-au putut încărca capcanele comunității.' }, 500);
-  }
-}
-
 // ---------- voturi pe întrebări (oricine) ----------
 
 // vote / prev: LIKE | DISLIKE | NONE. Clientul trimite și votul anterior al dispozitivului, ca să se poată schimba sau retrage.
@@ -1166,6 +1149,7 @@ const ACTIONS = {
   userRestoreStats: actionUserRestoreStats,
   userBenchmarks: actionUserBenchmarks,
   adminAnalytics: actionAdminAnalytics,
+  adminCommunityTraps: actionAdminCommunityTraps,
   adminResetUserPin: actionAdminResetUserPin,
   adminListUserBackups: actionAdminListUserBackups,
   adminRestoreDailyBackup: actionAdminRestoreDailyBackup,
